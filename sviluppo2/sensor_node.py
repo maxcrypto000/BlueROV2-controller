@@ -1,38 +1,55 @@
 #!/usr/bin/env python3
 """
 Sensor processing node for BlueROV2.
-Handles 360-degree sonar range scanning, normalization, and collision checking.
+Handles:
+1. 360-degree sonar range scan pooling (360 -> 45 rays) and collision monitoring.
+2. Front camera downsampling (640x400 RGB -> 16x16 grayscale) with a 3-frame sliding window (768 features).
+3. Sensory feature fusion for neural network input.
 """
 
+from collections import deque
 import math
+import cv2
+from cv_bridge import CvBridge
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import Image, LaserScan
 
 
 class SensorNode(Node):
     """
-    ROS 2 Node responsible for subscribing to the BlueROV2 sonar topic,
-    normalizing distances into [0.0, 1.0] for the neural network input layer,
-    and monitoring collision thresholds.
+    ROS 2 Node responsible for multimodal sensory acquisition, preprocessing,
+    and temporal stacking for neural network policy evaluation.
     """
 
     def __init__(self):
         super().__init__('sensor_node')
 
         # Sonar configuration constants
-        self.expected_num_rays = 45          # 360 degrees divided by ~0.14 rad
+        self.target_sonar_rays = 45          # Compressed sonar representation for NN
         self.default_range_max = 20.0        # Default maximum range in meters
         self.collision_threshold = 0.4       # Distance in meters considered a collision
 
-        # Storage for processed sonar state
-        self.sonar_normalized = np.ones(self.expected_num_rays, dtype=np.float32)
-        self.collision_detected = False
-        self.last_msg_received = False
+        # Camera configuration constants
+        self.img_width = 16                  # Downsampled image width
+        self.img_height = 16                 # Downsampled image height
+        self.frame_pixels = self.img_width * self.img_height  # 256 pixels per frame
+        self.window_size = 3                 # Temporal sliding window length (t-2, t-1, t)
 
-        # Create a ROS 2 subscriber to /bluerov2/sonar
-        # QoS history depth is 10 (standard reliable buffer)
+        # Bridge tool for converting ROS Image messages to OpenCV format
+        self.bridge = CvBridge()
+
+        # State storage for processed sensor outputs
+        self.sonar_normalized = np.ones(self.target_sonar_rays, dtype=np.float32)
+        self.collision_detected = False
+        self.last_sonar_received = False
+
+        # Sliding window buffer storing the last 3 normalized frames (each of size 256)
+        self.frame_buffer = deque(maxlen=self.window_size)
+        self.last_image_received = False
+
+        # Subscriber for 360-degree sonar
         self.sonar_sub = self.create_subscription(
             LaserScan,
             '/bluerov2/sonar',
@@ -40,74 +57,140 @@ class SensorNode(Node):
             10
         )
 
-        # Create a periodic timer (1 Hz) to log telemetry summary to terminal
+        # Subscriber for front-facing camera
+        self.image_sub = self.create_subscription(
+            Image,
+            '/bluerov2/image',
+            self.image_callback,
+            10
+        )
+
+        # Periodic diagnostic timer (1 Hz)
         self.timer = self.create_timer(1.0, self.timer_callback)
 
-        self.get_logger().info('=== [SensorNode] Listening to /bluerov2/sonar (360 degrees) ===')
+        self.get_logger().info('=== [SensorNode] Listening to Sonar (360) and Camera (Sliding Window) ===')
 
     def sonar_callback(self, msg: LaserScan):
         """
-        Callback triggered whenever a new LaserScan message arrives from the sonar.
-        Normalizes the range values and checks for potential collisions.
+        Processes incoming LaserScan messages:
+        1. Normalizes distances to [0.0, 1.0].
+        2. Detects collisions against the safety threshold.
+        3. Pools rays down to exactly target_sonar_rays (45) using min-pooling per sector.
         """
         raw_ranges = msg.ranges
-        num_readings = len(raw_ranges)
+        num_raw = len(raw_ranges)
         range_max = msg.range_max if msg.range_max > 0.0 else self.default_range_max
         range_min = msg.range_min
 
-        # Temporary array for normalized values
-        normalized = []
+        # Clean raw readings (handle inf and nan)
+        cleaned = []
         collision = False
 
         for r in raw_ranges:
-            # Handle invalid readings (nan) or out-of-range / infinite readings (open water)
             if math.isnan(r) or r < range_min:
-                normalized.append(0.0)
+                cleaned.append(0.0)
             elif math.isinf(r) or r >= range_max:
-                # Open water, no obstacle detected within range
-                normalized.append(1.0)
+                cleaned.append(1.0)
             else:
-                # Valid obstacle detected within range: normalize to [0.0, 1.0]
-                norm_val = r / range_max
-                normalized.append(norm_val)
-
-                # Check if this reading violates the safety threshold
+                cleaned.append(r / range_max)
                 if r < self.collision_threshold:
                     collision = True
 
-        self.sonar_normalized = np.array(normalized, dtype=np.float32)
+        cleaned_arr = np.array(cleaned, dtype=np.float32)
+
+        # Pool down to exactly target_sonar_rays (45 values)
+        # Taking the minimum per sector ensures conservative obstacle avoidance
+        if num_raw >= self.target_sonar_rays:
+            bin_size = num_raw // self.target_sonar_rays
+            pooled = []
+            for i in range(self.target_sonar_rays):
+                sector = cleaned_arr[i * bin_size : (i + 1) * bin_size]
+                pooled.append(np.min(sector) if len(sector) > 0 else 1.0)
+            self.sonar_normalized = np.array(pooled, dtype=np.float32)
+        else:
+            self.sonar_normalized = cleaned_arr
+
         self.collision_detected = collision
-        self.last_msg_received = True
+        self.last_sonar_received = True
+
+    def image_callback(self, msg: Image):
+        """
+        Processes incoming camera frames:
+        1. Converts ROS image to grayscale (mono8).
+        2. Downsamples to 16x16 using area interpolation.
+        3. Normalizes pixel intensities to [0.0, 1.0].
+        4. Pushes into sliding window buffer (3 frames = 768 elements).
+        """
+        try:
+            # Convert ROS Image to OpenCV mono8 (grayscale, 1 byte per pixel)
+            cv_img = self.bridge.imgmsg_to_cv2(msg, desired_encoding='mono8')
+
+            # Downsample to 16x16. INTER_AREA provides smooth pixel averaging
+            resized = cv2.resize(
+                cv_img,
+                (self.img_width, self.img_height),
+                interpolation=cv2.INTER_AREA
+            )
+
+            # Normalize uint8 [0, 255] to float32 [0.0, 1.0] and flatten to 256 elements
+            normalized_flat = (resized.astype(np.float32) / 255.0).flatten()
+
+            # If queue is empty, fill with duplicates to ensure immediate 768-element readiness
+            if len(self.frame_buffer) == 0:
+                for _ in range(self.window_size):
+                    self.frame_buffer.append(normalized_flat.copy())
+            else:
+                self.frame_buffer.append(normalized_flat)
+
+            self.last_image_received = True
+
+        except Exception as exc:
+            self.get_logger().error(f'Error processing camera frame: {exc}')
+
+    def get_visual_features(self) -> np.ndarray:
+        """
+        Returns the stacked 3-frame temporal vector (768 elements).
+        Order: [frame_t-2, frame_t-1, frame_t]
+        """
+        if len(self.frame_buffer) == 0:
+            return np.zeros(self.frame_pixels * self.window_size, dtype=np.float32)
+        return np.concatenate(list(self.frame_buffer))
 
     def timer_callback(self):
         """
-        Periodic diagnostic timer (1 Hz) printing cardinal sector summaries.
+        Diagnostic logger printing sensory fusion metrics.
         """
-        if not self.last_msg_received:
-            self.get_logger().info('Waiting for first sonar message on /bluerov2/sonar...')
+        sonar_ok = self.last_sonar_received
+        image_ok = self.last_image_received
+
+        if not sonar_ok or not image_ok:
+            self.get_logger().info(
+                f'Waiting for sensors... Sonar: {"OK" if sonar_ok else "WAIT"}, '
+                f'Camera: {"OK" if image_ok else "WAIT"}'
+            )
             return
 
-        total_rays = len(self.sonar_normalized)
-        if total_rays == 0:
-            return
+        # Visual feature vector (768 elements)
+        visual_vec = self.get_visual_features()
+        visual_len = len(visual_vec)
+        avg_brightness = np.mean(visual_vec)
 
-        # Indices corresponding to cardinal directions (counter-clockwise from front)
-        # Index 0: Front (0 rad)
-        # Index total_rays//4: Left (~pi/2 rad)
-        # Index total_rays//2: Back (~pi rad)
-        # Index 3*total_rays//4: Right (~3pi/2 rad)
-        front_dist = self.sonar_normalized[0] * self.default_range_max
-        left_dist = self.sonar_normalized[total_rays // 4] * self.default_range_max
-        back_dist = self.sonar_normalized[total_rays // 2] * self.default_range_max
-        right_dist = self.sonar_normalized[(3 * total_rays) // 4] * self.default_range_max
+        # Sonar cardinal readings (from our 45 pooled rays)
+        rays = len(self.sonar_normalized)
+        front_d = self.sonar_normalized[0] * self.default_range_max
+        left_d = self.sonar_normalized[rays // 4] * self.default_range_max
+        back_d = self.sonar_normalized[rays // 2] * self.default_range_max
+        right_d = self.sonar_normalized[(3 * rays) // 4] * self.default_range_max
 
         status = 'COLLISION!' if self.collision_detected else 'CLEAR'
 
+        # Fused vector length (Sonar 45 + Vision 768 = 813)
+        fused_len = rays + visual_len
+
         self.get_logger().info(
-            f'Sonar [{total_rays} rays] | Status: {status} | '
-            f'Front: {front_dist:.1f}m | Left: {left_dist:.1f}m | '
-            f'Back: {back_dist:.1f}m | Right: {right_dist:.1f}m | '
-            f'Min Norm: {np.min(self.sonar_normalized):.2f}'
+            f'[Perception] Fused: {fused_len} dims (Sonar: {rays}, Vision: {visual_len}) | '
+            f'Status: {status} | Brightness: {avg_brightness:.2f} | '
+            f'Front: {front_d:.1f}m, Left: {left_d:.1f}m, Back: {back_d:.1f}m, Right: {right_d:.1f}m'
         )
 
 
@@ -119,7 +202,6 @@ def main(args=None):
     node = SensorNode()
 
     try:
-        # Keep the node running, processing incoming callbacks
         rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
