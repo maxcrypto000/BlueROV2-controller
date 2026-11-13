@@ -27,8 +27,9 @@ setup(
     # Example format: 'command_name = package_name.script_name:main'
     entry_points={
         'console_scripts': [
-            # Register the test executable: command_name = package_name.file_name:function_name
+            # Register console scripts for executables
             'test_node = sviluppo2.test_node:main',
+            'sensor_node = sviluppo2.sensor_node:main',
         ],
     },
 )
