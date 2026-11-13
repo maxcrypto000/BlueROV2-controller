@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sviluppo2</name>
+  <version>0.0.1</version>
+  <description>Controllore autonomo BlueROV2 con Sonar 360, Visione compressa ed Evolution Strategy in Python</description>
+  <maintainer email="max@todo.todo">maxbu</maintainer>
+  <license>Apache-2.0</license>
+
+  <!-- Dipendenze standard per ROS 2 in Python -->
+  <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>cv_bridge</depend>
+
+  <!-- Tipo di compilazione: ament_python per pacchetti 100% Python -->
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
+
