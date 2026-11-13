@@ -30,6 +30,7 @@ setup(
             # Register console scripts for executables
             'test_node = sviluppo2.test_node:main',
             'sensor_node = sviluppo2.sensor_node:main',
+            'motion_controller = sviluppo2.motion_controller:main',
         ],
     },
 )
