@@ -110,7 +110,7 @@ sviluppo2/
 | **Step 1** | Creazione pacchetto ROS 2 Python (`sviluppo2`) | ✅ Completato |
 | **Step 2** | Pipeline sensoriale (Sonar 360° + Visione Sliding Window) | ✅ Completato |
 | **Step 3** | Interfaccia comandi moto (Wrench 4-DOF $\to$ `thruster_manager`) | ✅ Completato |
-| **Step 4** | Rete Neurale MLP ($820 \to 64 \to 4$) ed Evolution Strategy (OpenAI-ES) | 🔄 In partenza |
+| **Step 4** | Rete Neurale MLP ($820 \to 64 \to 4$) ed Evolution Strategy (OpenAI-ES) | 🔄 In corso (Rete completata, ES in arrivo) |
 | **Step 5** | Automazione Reset Episodi e Gazebo Headless | ⏳ Pianificato |
 | **Step 6** | Loop di Addestramento e Validazione Finale 3D | ⏳ Pianificato |
 

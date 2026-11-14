@@ -83,7 +83,7 @@ def run_demo_maneuver(node: MotionController):
         ('SURGE BACKWARD (50%)', -0.5, 0.0, 0.0, 0.0, 2.0),
         ('SWAY RIGHT (50%)', 0.0, 0.5, 0.0, 0.0, 2.0),
         ('SWAY LEFT (50%)', 0.0, -0.5, 0.0, 0.0, 2.0),
-        ('HEAVE DOWN / DIVE (50%)', 0.0, 0.0, -0.5, 0.0, 2.0),
+        ('HEAVE DOWN / DIVE (50%)', 0.0, 0.0, -0.5, 0.0, 5.0),
         ('YAW TURN (50%)', 0.0, 0.0, 0.0, 0.5, 2.0),
     ]
 
