@@ -1,124 +1,109 @@
 #!/usr/bin/env python3
 """
-Motion controller node for BlueROV2.
+Motion controller module for BlueROV2.
 Translates normalized 4-DOF neural network commands [-1.0, +1.0]
 into physical forces/torques (Wrench messages) dispatched to thruster_manager.
+Can be run as a standalone node or imported as an actuation controller inside other nodes.
 """
 
 import time
+from typing import Optional
 from geometry_msgs.msg import Wrench
+import numpy as np
 import rclpy
 from rclpy.node import Node
 
 
-class MotionController(Node):
+class MotionController:
     """
-    ROS 2 Node providing an actuation abstraction layer for BlueROV2.
-    Converts high-level Surge, Sway, Heave, and Yaw demands into 6-DOF Wrench commands.
+    Actuation controller for BlueROV2.
+    Dispatches 4-DOF Wrench demands to /bluerov2/wrench for thruster allocation.
     """
 
-    def __init__(self):
-        super().__init__('motion_controller')
+    def __init__(self, node: Optional[Node] = None):
+        # If no external node provided, instantiate a dedicated Node
+        self.owns_node = node is None
+        self.node = Node('motion_controller') if self.owns_node else node
 
-        # Maximum physical force and torque limits
-        self.max_surge_force = 25.0       # Forward/Backward force in Newtons
-        self.max_sway_force = 25.0        # Lateral left/right force in Newtons
-        self.max_heave_force = 25.0       # Vertical ascent/descent force in Newtons
-        self.max_yaw_torque = 10.0        # Angular turning torque in Newton-meters
+        # Physical force limits
+        self.max_surge_force = 25.0
+        self.max_sway_force = 25.0
+        self.max_heave_force = 25.0
+        self.max_yaw_torque = 10.0
 
-        # Publisher to /bluerov2/wrench
-        # thruster_manager listens to this topic and allocates forces to all 6 thrusters
-        self.wrench_pub = self.create_publisher(
-            Wrench,
-            '/bluerov2/wrench',
-            10
-        )
-
-        self.get_logger().info('=== [MotionController] Initialized: Publishing to /bluerov2/wrench ===')
+        # Publisher for Wrench
+        self.wrench_pub = self.node.create_publisher(Wrench, '/bluerov2/wrench', 10)
 
     def send_cmd(self, surge: float, sway: float, heave: float, yaw: float):
         """
-        Sends normalized 4-DOF commands to the thruster manager.
-
-        Args:
-            surge: Normalized forward/backward command in [-1.0, +1.0]
-            sway:  Normalized lateral left/right command in [-1.0, +1.0]
-            heave: Normalized vertical up/down command in [-1.0, +1.0]
-            yaw:   Normalized rotational yaw command in [-1.0, +1.0]
+        Sends clamped 4-DOF forces/torques to thruster_manager.
         """
-        # Clamp inputs strictly to [-1.0, 1.0] to prevent physical over-actuation
-        s_clamped = max(-1.0, min(1.0, float(surge)))
-        y_clamped = max(-1.0, min(1.0, float(sway)))
-        h_clamped = max(-1.0, min(1.0, float(heave)))
-        w_clamped = max(-1.0, min(1.0, float(yaw)))
-
-        # Build ROS 2 Wrench message
         msg = Wrench()
-        msg.force.x = s_clamped * self.max_surge_force   # Surge (body X)
-        msg.force.y = y_clamped * self.max_sway_force    # Sway  (body Y)
-        msg.force.z = h_clamped * self.max_heave_force   # Heave (body Z)
-        msg.torque.z = w_clamped * self.max_yaw_torque   # Yaw   (around Z)
-
-        # Roll and Pitch are left at 0.0 (restoring buoyancy handles hydrodynamic stability)
+        msg.force.x = float(np.clip(surge, -1.0, 1.0) * self.max_surge_force)
+        msg.force.y = float(np.clip(sway, -1.0, 1.0) * self.max_sway_force)
+        msg.force.z = float(np.clip(heave, -1.0, 1.0) * self.max_heave_force)
+        msg.torque.z = float(np.clip(yaw, -1.0, 1.0) * self.max_yaw_torque)
         msg.torque.x = 0.0
         msg.torque.y = 0.0
-
         self.wrench_pub.publish(msg)
 
     def stop(self):
         """
-        Safety emergency stop: publishes zero force and torque to all axes.
+        Zeroes all physical thrust and torque demands.
         """
         self.send_cmd(0.0, 0.0, 0.0, 0.0)
 
+    def destroy_node(self):
+        """
+        Destroys the internal node if owned by this controller instance.
+        """
+        if self.owns_node:
+            self.node.destroy_node()
 
-def run_demo_maneuver(node: MotionController):
+
+def run_demo_maneuver(controller: MotionController):
     """
-    Executes a calibrated test routine demonstrating each degree of freedom.
+    Executes a test routine demonstrating each degree of freedom.
     """
-    node.get_logger().info('>>> STARTING MANEUVER TEST ROUTINE <<<')
+    logger = controller.node.get_logger()
+    logger.info('>>> STARTING MANEUVER TEST ROUTINE <<<')
 
     maneuvers = [
         ('SURGE FORWARD (50%)', 0.5, 0.0, 0.0, 0.0, 2.0),
         ('SURGE BACKWARD (50%)', -0.5, 0.0, 0.0, 0.0, 2.0),
         ('SWAY RIGHT (50%)', 0.0, 0.5, 0.0, 0.0, 2.0),
         ('SWAY LEFT (50%)', 0.0, -0.5, 0.0, 0.0, 2.0),
-        ('HEAVE DOWN / DIVE (50%)', 0.0, 0.0, -0.5, 0.0, 5.0),
+        ('HEAVE DOWN / DIVE (50%)', 0.0, 0.0, -0.5, 0.0, 2.0),
         ('YAW TURN (50%)', 0.0, 0.0, 0.0, 0.5, 2.0),
     ]
 
     for name, surge, sway, heave, yaw, duration in maneuvers:
-        node.get_logger().info(f'Executing: {name} for {duration}s...')
+        logger.info(f'Executing: {name} for {duration}s...')
         start_time = time.time()
-        # Publish commands at 10 Hz throughout the duration
         while time.time() - start_time < duration and rclpy.ok():
-            node.send_cmd(surge, sway, heave, yaw)
+            controller.send_cmd(surge, sway, heave, yaw)
             time.sleep(0.1)
 
-    node.get_logger().info('Maneuvers completed. Stopping thrusters...')
-    node.stop()
-    node.get_logger().info('>>> MANEUVER TEST COMPLETE <<<')
+    logger.info('Maneuvers completed. Stopping thrusters...')
+    controller.stop()
+    logger.info('>>> MANEUVER TEST COMPLETE <<<')
 
 
 def main(args=None):
-    """
-    Main entry point for motion_controller.
-    """
     rclpy.init(args=args)
-    node = MotionController()
+    controller = MotionController()
 
     try:
-        # Run test maneuver sequence
-        run_demo_maneuver(node)
+        run_demo_maneuver(controller)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
-        node.stop()
-        node.destroy_node()
+        controller.stop()
+        if controller.owns_node:
+            controller.node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
 
 
 if __name__ == '__main__':
     main()
-
