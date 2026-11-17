@@ -22,10 +22,10 @@ class EvolutionStrategy:
         self,
         param_count: int,
         population_size: int = 20,
-        alpha: float = 0.05,
+        alpha: float = 0.02,
         sigma: float = 0.10,
-        alpha_decay: float = 0.997,
-        sigma_decay: float = 0.996,
+        alpha_decay: float = 1.0,
+        sigma_decay: float = 1.0,
         min_sigma: float = 0.02,
         antithetic: bool = True,
         initial_theta: Optional[np.ndarray] = None,
@@ -94,11 +94,11 @@ class EvolutionStrategy:
             self.best_fitness = epoch_best_fit
             self.best_theta = (self.theta + self.sigma * epsilons[epoch_best_idx]).copy()
 
-        # Update master theta with gentle L2 weight regularization
+        # Natural gradient master update (pure ES as in controllore2)
         step = (self.alpha / self.sigma) * grad_estimate
-        self.theta = (1.0 - 0.001 * self.alpha) * self.theta + step
+        self.theta += step
 
-        # Parameter annealing
+        # Parameter annealing (constant if decay=1.0)
         self.sigma = max(self.min_sigma, self.sigma * self.sigma_decay)
         self.alpha *= self.alpha_decay
         self.generation += 1
@@ -139,7 +139,7 @@ def train_es(
     runner,
     num_epochs: int = 30,
     population_size: int = 20,
-    alpha: float = 0.05,
+    alpha: float = 0.02,
     sigma: float = 0.10,
     duration: float = 15.0,
     csv_log_path: str = 'training_log.csv',
@@ -243,8 +243,8 @@ def main():
     parser = argparse.ArgumentParser(description="Target-Only Evolution Strategy for BlueROV2")
     parser.add_argument("--epochs", type=int, default=30, help="Number of training epochs")
     parser.add_argument("--pop-size", type=int, default=20, help="Population size per generation")
-    parser.add_argument("--alpha", type=float, default=0.05, help="Initial learning rate")
-    parser.add_argument("--sigma", type=float, default=0.10, help="Initial exploration noise scale")
+    parser.add_argument("--alpha", type=float, default=0.02, help="Learning rate (default 0.02)")
+    parser.add_argument("--sigma", type=float, default=0.10, help="Exploration noise scale (default 0.10)")
     parser.add_argument("--duration", type=float, default=15.0, help="Max rollout duration per episode in seconds")
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
