@@ -62,6 +62,9 @@ class SensorNode(Node):
 
         self.bridge = CvBridge()
 
+        # Target reference range for distance normalization (meters)
+        self.target_ref_range = 5.0
+
         # Buffers and state
         self.sonar_normalized = np.ones(self.target_sonar_rays, dtype=np.float32)
         self.frame_buffer = deque(maxlen=self.window_size)
@@ -177,14 +180,13 @@ class SensorNode(Node):
         # 2. Camera (768)
         cam_feats = self.get_visual_features()
 
-        # 3. Relative Target Vector in Body Frame (3)
+        # 3. Relative Target Vector in Body Frame scaled by reference range (3 features: [-1.0, 1.0])
         delta_world = np.asarray(target_world, dtype=np.float64) - self.pos_world
-        dist = np.linalg.norm(delta_world)
         R = quat_to_rot_matrix(
             self.quat_world[0], self.quat_world[1], self.quat_world[2], self.quat_world[3]
         )
         delta_body = R.T @ delta_world
-        target_dir = delta_body / dist if dist > 1e-3 else np.zeros(3, dtype=np.float64)
+        target_feat = np.clip(delta_body / self.target_ref_range, -1.0, 1.0)
 
         # 4. Kinematics (4)
         kinematics = np.array([
@@ -194,7 +196,7 @@ class SensorNode(Node):
             np.clip(self.angular_vel_z / 1.0, -1.0, 1.0),
         ], dtype=np.float32)
 
-        return np.concatenate([sonar_feats, cam_feats, target_dir, kinematics]).astype(np.float64)
+        return np.concatenate([sonar_feats, cam_feats, target_feat, kinematics]).astype(np.float64)
 
     def timer_callback(self):
         sonar_ok = self.has_sonar

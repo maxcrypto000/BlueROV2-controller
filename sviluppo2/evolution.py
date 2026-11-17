@@ -141,7 +141,7 @@ def train_es(
     population_size: int = 20,
     alpha: float = 0.05,
     sigma: float = 0.10,
-    duration: float = 8.0,
+    duration: float = 15.0,
     csv_log_path: str = 'training_log.csv',
     best_model_path: str = 'best_model.npy',
     checkpoint_load_path: str = '',
@@ -245,7 +245,7 @@ def main():
     parser.add_argument("--pop-size", type=int, default=20, help="Population size per generation")
     parser.add_argument("--alpha", type=float, default=0.05, help="Initial learning rate")
     parser.add_argument("--sigma", type=float, default=0.10, help="Initial exploration noise scale")
-    parser.add_argument("--duration", type=float, default=8.0, help="Max rollout duration per episode in seconds")
+    parser.add_argument("--duration", type=float, default=15.0, help="Max rollout duration per episode in seconds")
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
     parser.add_argument("--checkpoint", type=str, default="", help="Checkpoint path to resume")

@@ -135,7 +135,7 @@ class EpisodeRunner(SensorNode):
         self,
         weights: Optional[np.ndarray] = None,
         target_pos: Optional[np.ndarray] = None,
-        max_duration: float = 10.0,
+        max_duration: float = 15.0,
         control_freq: float = 10.0,
         target_threshold: float = 0.40,
         verbose: bool = True,

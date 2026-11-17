@@ -12,10 +12,14 @@ import rclpy
 from sviluppo2.episode_runner import EpisodeRunner
 
 
-def evaluate(model_path: str = "best_model.npy", duration: float = 12.0):
+def evaluate(model_path: str = "best_model.npy", duration: float = 15.0):
     if not os.path.exists(model_path):
-        print(f"[ERRORE] File modello non trovato: {model_path}")
-        sys.exit(1)
+        if os.path.exists("/tmp/es_checkpoint_latest.npy"):
+            print(f"[INFO] '{model_path}' non trovato nella directory corrente, uso fallback: /tmp/es_checkpoint_latest.npy")
+            model_path = "/tmp/es_checkpoint_latest.npy"
+        else:
+            print(f"[ERRORE] File modello non trovato: {model_path}")
+            sys.exit(1)
 
     print(f"\n[MODEL] Caricamento pesi da: {model_path}")
     raw = np.load(model_path, allow_pickle=True)
@@ -68,7 +72,7 @@ def evaluate(model_path: str = "best_model.npy", duration: float = 12.0):
 def main():
     parser = argparse.ArgumentParser(description="Valuta la policy del BlueROV2 in Gazebo 3D")
     parser.add_argument("--model", type=str, default="best_model.npy", help="Percorso del file best_model.npy")
-    parser.add_argument("--duration", type=float, default=12.0, help="Durata massima del rollout (secondi)")
+    parser.add_argument("--duration", type=float, default=15.0, help="Durata massima del rollout (secondi)")
     args = parser.parse_args()
 
     evaluate(model_path=args.model, duration=args.duration)
