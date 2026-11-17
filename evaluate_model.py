@@ -50,8 +50,10 @@ def evaluate(model_path: str = "best_model.npy", duration: float = 12.0):
         print("=" * 65)
         print(f"  * Raggiunto Target:     {'SI! [SUCCESSO]' if res['reached_target'] else 'NO'}")
         print(f"  * Distanza Iniziale:    {res['initial_dist']:.2f} m")
+        print(f"  * Minima Distanza:      {res['min_dist']:.2f} m")
         print(f"  * Distanza Finale:      {res['final_dist']:.2f} m")
         print(f"  * Progresso Netto:      {res['progress_m']:+.2f} m")
+        print(f"  * Reward Progresso:     {res['progress_reward']:+.2f}")
         print(f"  * Step Eseguiti:        {res['steps_taken']}/{res['max_steps']}")
         print(f"  * Fitness Totale:       {res['total_fitness']:+.2f}")
         print("=" * 65 + "\n")
@@ -74,3 +76,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

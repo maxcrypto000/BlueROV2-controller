@@ -88,14 +88,21 @@ class EpisodeRunner(SensorNode):
         steps_taken: int,
         max_steps: int,
         total_energy: float = 0.0,
+        accumulated_progress: Optional[float] = None,
+        min_dist: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Computes scalar fitness for target navigation:
         F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty
+        Uses dense step-by-step distance progress:
+            step_progress = prev_dist - curr_dist
+            accumulated_progress += 50.0 * step_progress
         """
-        # Pure progress towards target (100 points per meter approached)
-        progress_m = initial_dist - final_dist
-        progress_reward = progress_m * 100.0
+        # Step-by-step progress reward (50 * delta_d per step)
+        if accumulated_progress is not None:
+            progress_reward = accumulated_progress
+        else:
+            progress_reward = 50.0 * (initial_dist - final_dist)
 
         # Target reach bonus
         target_bonus = 150.0 if reached_target else 0.0
@@ -115,8 +122,9 @@ class EpisodeRunner(SensorNode):
             'time_bonus': float(time_bonus),
             'energy_penalty': float(energy_penalty),
             'initial_dist': float(initial_dist),
+            'min_dist': float(min_dist if min_dist is not None else final_dist),
             'final_dist': float(final_dist),
-            'progress_m': float(progress_m),
+            'progress_m': float(initial_dist - final_dist),
             'reached_target': bool(reached_target),
             'steps_taken': int(steps_taken),
             'max_steps': int(max_steps),
@@ -149,6 +157,10 @@ class EpisodeRunner(SensorNode):
             rclpy.spin_once(self, timeout_sec=0.05)
 
         initial_dist = float(np.linalg.norm(self.target_world - self.pos_world))
+        prev_dist = initial_dist
+        min_dist = initial_dist
+        accumulated_progress = 0.0
+
         dt = 1.0 / control_freq
         max_steps = int(max_duration * control_freq)
         total_energy = 0.0
@@ -169,6 +181,13 @@ class EpisodeRunner(SensorNode):
 
             curr_dist = float(np.linalg.norm(self.target_world - self.pos_world))
 
+            # Step-by-step progress tracking: 50 * (prev_dist - curr_dist)
+            step_progress = prev_dist - curr_dist
+            accumulated_progress += 50.0 * step_progress
+            prev_dist = curr_dist
+            if curr_dist < min_dist:
+                min_dist = curr_dist
+
             # Early exit: Target reached!
             if curr_dist < target_threshold:
                 reached_target = True
@@ -187,6 +206,15 @@ class EpisodeRunner(SensorNode):
             self.motion.send_cmd(surge, sway, heave, yaw)
             total_energy += float(surge**2 + sway**2 + heave**2 + yaw**2)
 
+            # Telemetry logging every second in verbose mode
+            if verbose and (step % int(control_freq) == 0):
+                self.get_logger().info(
+                    f't={step * dt:4.1f}s | Step {step:2d}/{max_steps} | '
+                    f'Dist: {curr_dist:4.2f}m | MinDist: {min_dist:4.2f}m | '
+                    f'ProgressReward: {accumulated_progress:+.2f} | '
+                    f'Cmd: [{surge:+.2f}, {sway:+.2f}, {heave:+.2f}, {yaw:+.2f}]'
+                )
+
             step += 1
             elapsed = time.time() - step_start
             time.sleep(max(0.0, dt - elapsed))
@@ -201,6 +229,8 @@ class EpisodeRunner(SensorNode):
             steps_taken=step,
             max_steps=max_steps,
             total_energy=total_energy,
+            accumulated_progress=accumulated_progress,
+            min_dist=min_dist,
         )
 
 
