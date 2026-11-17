@@ -73,10 +73,10 @@ class EpisodeRunner(SensorNode):
         teleport_bluerov2(x, y, z, yaw)
         self.reset_buffers()
 
-        # Non-blocking wait for odometry confirmation
-        t_deadline = time.time() + 5.0
+        # Non-blocking wait for odometry confirmation (<100ms)
+        t_deadline = time.time() + 1.5
         while time.time() < t_deadline and rclpy.ok():
-            rclpy.spin_once(self, timeout_sec=0.03)
+            rclpy.spin_once(self, timeout_sec=0.01)
             if np.linalg.norm(self.pos_world[:2] - np.array([x, y])) < 1.0:
                 break
 
@@ -167,17 +167,27 @@ class EpisodeRunner(SensorNode):
         step = 0
         reached_target = False
 
+        # Simulation clock synchronization (unthrottled headless execution)
+        clock = self.get_clock()
+        use_sim = self.get_parameter('use_sim_time').get_parameter_value().bool_value
+        rclpy.spin_once(self, timeout_sec=0.005)
+        has_sim_clock = use_sim and (clock.now().nanoseconds > 0)
+        sim_start_ns = clock.now().nanoseconds if has_sim_clock else 0
+        wall_start = time.time()
+
         if verbose:
             self.get_logger().info(
                 f'>>> STARTING EPISODE: Target=[{self.target_world[0]:.2f}, {self.target_world[1]:.2f}, {self.target_world[2]:.2f}], Initial Dist={initial_dist:.2f}m'
             )
 
-        # 3. Main 10 Hz Control Loop
+        # 3. Main 10 Hz Control Loop (Simulation Clock Synchronized)
         while step < max_steps and rclpy.ok():
-            step_start = time.time()
+            step_wall_start = time.time()
+            if has_sim_clock:
+                step_sim_target = clock.now().nanoseconds + int(dt * 1e9)
 
             # Process incoming sensor packets
-            rclpy.spin_once(self, timeout_sec=0.005)
+            rclpy.spin_once(self, timeout_sec=0.002)
 
             curr_dist = float(np.linalg.norm(self.target_world - self.pos_world))
 
@@ -208,19 +218,35 @@ class EpisodeRunner(SensorNode):
 
             # Telemetry logging every second in verbose mode
             if verbose and (step % int(control_freq) == 0):
+                elapsed_sim = (clock.now().nanoseconds - sim_start_ns) * 1e-9 if has_sim_clock else (step * dt)
                 self.get_logger().info(
-                    f't={step * dt:4.1f}s | Step {step:2d}/{max_steps} | '
+                    f't={elapsed_sim:4.1f}s | Step {step:2d}/{max_steps} | '
                     f'Dist: {curr_dist:4.2f}m | MinDist: {min_dist:4.2f}m | '
                     f'ProgressReward: {accumulated_progress:+.2f} | '
                     f'Cmd: [{surge:+.2f}, {sway:+.2f}, {heave:+.2f}, {yaw:+.2f}]'
                 )
 
             step += 1
-            elapsed = time.time() - step_start
-            time.sleep(max(0.0, dt - elapsed))
+
+            # Pacing: Advance exactly dt (0.1s) in simulation time without wall-clock throttling
+            if has_sim_clock:
+                safety_deadline = time.time() + 2.0
+                while rclpy.ok() and clock.now().nanoseconds < step_sim_target and time.time() < safety_deadline:
+                    rclpy.spin_once(self, timeout_sec=0.001)
+            else:
+                elapsed_step = time.time() - step_wall_start
+                time.sleep(max(0.0, dt - elapsed_step))
 
         self.motion.stop()
         final_dist = float(np.linalg.norm(self.target_world - self.pos_world))
+        wall_elapsed = time.time() - wall_start
+        sim_elapsed = step * dt
+        speedup = sim_elapsed / wall_elapsed if wall_elapsed > 0 else 1.0
+
+        if verbose:
+            self.get_logger().info(
+                f'<<< EPISODE COMPLETE: {step} steps ({sim_elapsed:.1f}s sim) executed in {wall_elapsed:.2f}s real ({speedup:.1f}x speedup)'
+            )
 
         return self.compute_fitness(
             initial_dist=initial_dist,

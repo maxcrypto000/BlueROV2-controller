@@ -141,6 +141,7 @@ def train_es(
     population_size: int = 20,
     alpha: float = 0.05,
     sigma: float = 0.10,
+    duration: float = 8.0,
     csv_log_path: str = 'training_log.csv',
     best_model_path: str = 'best_model.npy',
     checkpoint_load_path: str = '',
@@ -195,7 +196,7 @@ def train_es(
         for p, candidate_theta in enumerate(candidates):
             res = runner.run_episode(
                 weights=candidate_theta,
-                max_duration=10.0,
+                max_duration=duration,
                 verbose=False,
             )
             fitnesses[p] = res['total_fitness']
@@ -244,6 +245,7 @@ def main():
     parser.add_argument("--pop-size", type=int, default=20, help="Population size per generation")
     parser.add_argument("--alpha", type=float, default=0.05, help="Initial learning rate")
     parser.add_argument("--sigma", type=float, default=0.10, help="Initial exploration noise scale")
+    parser.add_argument("--duration", type=float, default=8.0, help="Max rollout duration per episode in seconds")
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
     parser.add_argument("--checkpoint", type=str, default="", help="Checkpoint path to resume")
@@ -262,6 +264,7 @@ def main():
             population_size=args.pop_size,
             alpha=args.alpha,
             sigma=args.sigma,
+            duration=args.duration,
             csv_log_path=args.csv,
             best_model_path=args.output,
             checkpoint_load_path=args.checkpoint,
@@ -275,3 +278,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

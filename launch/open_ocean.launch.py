@@ -21,7 +21,7 @@ sl.declare_arg('target_y', default_value='1.5', description='Target Y coordinate
 sl.declare_arg('target_z', default_value='-1.5', description='Target Z coordinate')
 
 
-def generate_world_sdf(output_path: str, target_pos=(3.5, 1.5, -1.5), rtf: float = 0.0, step_size: float = 0.01):
+def generate_world_sdf(output_path: str, target_pos=(3.5, 1.5, -1.5), rtf: float = 0.0, step_size: float = 0.02):
     tx, ty, tz = target_pos
     sdf = f"""<?xml version="1.0" ?>
 <sdf version="1.6">
@@ -126,7 +126,7 @@ def launch_setup():
 
     # 1. Generate clean open ocean SDF
     world_path = "/tmp/open_ocean_target.sdf"
-    generate_world_sdf(world_path, target_pos=(tx, ty, tz), rtf=effective_rtf, step_size=0.01)
+    generate_world_sdf(world_path, target_pos=(tx, ty, tz), rtf=effective_rtf, step_size=0.02)
 
     # 2. Launch Gazebo Fortress
     gz_args = "-r" if gui else "-r -s"
@@ -153,3 +153,4 @@ def launch_setup():
 
 
 generate_launch_description = sl.launch_description(launch_setup)
+
