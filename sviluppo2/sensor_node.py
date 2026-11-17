@@ -149,6 +149,15 @@ class SensorNode(Node):
 
         self.has_odom = True
 
+    def reset_buffers(self):
+        """
+        Resets perception buffers and transient kinematic state between episodes.
+        """
+        self.frame_buffer.clear()
+        self.collision_detected = False
+        self.linear_vel_body = np.zeros(3, dtype=np.float64)
+        self.angular_vel_z = 0.0
+
     def get_visual_features(self) -> np.ndarray:
         if len(self.frame_buffer) == 0:
             return np.zeros(self.frame_pixels * self.window_size, dtype=np.float32)
