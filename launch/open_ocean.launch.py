@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Open Ocean Launch File for Target-Only BlueROV2 Navigation.
+- Ocean world with glowing green sphere at target position [3.5, 1.5, -1.5]
+- Zero obstacle pillars (no collision contacts)
+- Zero arena walls (free 3D open water)
+- Thruster manager included for /bluerov2/wrench control
+- Auto unthrottled real_time_factor (0.0 headless, 1.0 GUI)
+"""
+
+import os
+from simple_launch import SimpleLauncher, GazeboBridge
+
+sl = SimpleLauncher()
+
+sl.declare_arg('gui', default_value=True, description='Launch Gazebo GUI window')
+sl.declare_arg('spawn', default_value=True, description='Spawn BlueROV2')
+sl.declare_arg('rtf', default_value='-1.0', description='Real time factor: 1.0=real-time, 0.0=unthrottled, -1.0=auto')
+sl.declare_arg('target_x', default_value='3.5', description='Target X coordinate')
+sl.declare_arg('target_y', default_value='1.5', description='Target Y coordinate')
+sl.declare_arg('target_z', default_value='-1.5', description='Target Z coordinate')
+
+
+def generate_world_sdf(output_path: str, target_pos=(3.5, 1.5, -1.5), rtf: float = 0.0, step_size: float = 0.01):
+    tx, ty, tz = target_pos
+    sdf = f"""<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="ocean">
+    <scene>
+      <grid>false</grid>
+    </scene>
+
+    <physics name="physics_engine" type="ode">
+      <max_step_size>{step_size}</max_step_size>
+      <real_time_factor>{rtf}</real_time_factor>
+    </physics>
+
+    <plugin filename="ignition-gazebo-physics-system" name="ignition::gazebo::systems::Physics"/>
+    <plugin filename="ignition-gazebo-user-commands-system" name="ignition::gazebo::systems::UserCommands"/>
+    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster"/>
+    <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu"/>
+    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre</render_engine>
+    </plugin>
+    <plugin filename="ignition-gazebo-buoyancy-system" name="ignition::gazebo::systems::Buoyancy">
+      <graded_buoyancy>
+        <default_density>1000</default_density>
+        <density_change>
+          <above_depth>0</above_depth>
+          <density>1</density>
+        </density_change>
+      </graded_buoyancy>
+    </plugin>
+
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>1 1 1 1</diffuse>
+      <specular>0.5 0.5 0.5 1</specular>
+      <attenuation>
+        <range>1000</range>
+        <constant>0.9</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+
+    <!-- Ocean surface plane -->
+    <model name="water_plane">
+      <static>true</static>
+      <link name="link">
+        <visual name="water_plane">
+          <geometry>
+            <plane>
+              <size>100 100</size>
+              <normal>0 0 1</normal>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0 0 1 0.5</ambient>
+            <diffuse>0 0 1 0.5</diffuse>
+            <specular>0 0 1 0.5</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Visual Target Marker: Glowing Green Sphere (no collision geometry) -->
+    <model name="target_marker">
+      <static>true</static>
+      <pose>{tx:.3f} {ty:.3f} {tz:.3f} 0 0 0</pose>
+      <link name="target_link">
+        <visual name="target_visual">
+          <geometry>
+            <sphere>
+              <radius>0.28</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.0 1.0 0.2 1.0</ambient>
+            <diffuse>0.0 1.0 0.2 1.0</diffuse>
+            <emissive>0.0 0.9 0.2 1.0</emissive>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+  </world>
+</sdf>
+"""
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    with open(output_path, 'w', encoding='utf-8') as f:
+        f.write(sdf)
+
+
+def launch_setup():
+    gui = sl.arg('gui')
+    spawn = sl.arg('spawn')
+    rtf_arg = float(sl.arg('rtf'))
+    tx = float(sl.arg('target_x'))
+    ty = float(sl.arg('target_y'))
+    tz = float(sl.arg('target_z'))
+
+    effective_rtf = rtf_arg if rtf_arg >= 0.0 else (1.0 if gui else 0.0)
+
+    # 1. Generate clean open ocean SDF
+    world_path = "/tmp/open_ocean_target.sdf"
+    generate_world_sdf(world_path, target_pos=(tx, ty, tz), rtf=effective_rtf, step_size=0.01)
+
+    # 2. Launch Gazebo Fortress
+    gz_args = "-r" if gui else "-r -s"
+    sl.gz_launch(world_path, gz_args)
+
+    # 3. Create clock & ocean current bridges
+    bridges = [
+        GazeboBridge.clock(),
+        GazeboBridge('/ocean_current', '/current', 'geometry_msgs/Vector3', GazeboBridge.ros2gz)
+    ]
+    sl.create_gz_bridge(bridges)
+
+    # 4. Spawn BlueROV2 at [0, 0, -1]
+    if spawn:
+        sl.include('bluerov2_description', 'upload_bluerov2_launch.py',
+                   launch_arguments={'x': '0.0', 'y': '0.0', 'z': '-1.0', 'yaw': '0.0'})
+
+        # 5. Attach thruster_manager node
+        with sl.group(ns='bluerov2'):
+            sl.node('thruster_manager', 'thruster_manager_node',
+                    parameters=[sl.find('bluerov2_control', 'thruster_manager.yaml')])
+
+    return sl.launch_description()
+
+
+generate_launch_description = sl.launch_description(launch_setup)

@@ -15,6 +15,8 @@ setup(
             ['resource/' + package_name]),
         # Install package.xml into the package share directory
         ('share/' + package_name, ['package.xml']),
+        # Install launch files
+        (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -32,6 +34,7 @@ setup(
             'sensor_node = sviluppo2.sensor_node:main',
             'motion_controller = sviluppo2.motion_controller:main',
             'episode_runner = sviluppo2.episode_runner:main',
+            'evolution = sviluppo2.evolution:main',
         ],
     },
 )

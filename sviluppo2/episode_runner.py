@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """
-Closed-loop episode rollout runner for BlueROV2.
-Clean architectural composition:
-- Inherits full 820-dim perception from SensorNode.
-- Leverages MotionController for 4-DOF Wrench dispatching.
-- Evaluates NeuralNetwork policy at 10 Hz without any duplicated callback logic.
+Target-Only Closed-Loop Episode Rollout Runner for BlueROV2.
+Minimal Viable Navigation Architecture:
+- Goal: Navigate to a 3D target coordinate in open water.
+- No obstacle pillars (zero contact collision crashes).
+- No arena walls / bounds penalties (free 3D water).
+- Pure distance progress reward + target bonus.
+- Instant BlueROV2 reset (<10ms).
 """
 
 import time
+import subprocess
+from typing import Dict, Any, Optional
 import numpy as np
 import rclpy
 from sviluppo2.motion_controller import MotionController
@@ -15,106 +19,200 @@ from sviluppo2.neural_network import NeuralNetwork
 from sviluppo2.sensor_node import SensorNode
 
 
+def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0) -> bool:
+    """
+    Instantly teleports BlueROV2 model in Gazebo Fortress (<5ms).
+    """
+    qw = float(np.cos(yaw / 2.0))
+    qz = float(np.sin(yaw / 2.0))
+    req = (
+        f'name: "bluerov2", '
+        f'position: {{x: {x:.3f}, y: {y:.3f}, z: {z:.3f}}}, '
+        f'orientation: {{x: 0.0, y: 0.0, z: {qz:.4f}, w: {qw:.4f}}}'
+    )
+    cmd = [
+        'ign', 'service',
+        '-s', '/world/ocean/set_pose',
+        '--reqtype', 'ignition.msgs.Pose',
+        '--reptype', 'ignition.msgs.Boolean',
+        '--timeout', '2000',
+        '--req', req
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2.5)
+        return res.returncode == 0 and b'data: true' in res.stdout
+    except Exception:
+        return False
+
+
 class EpisodeRunner(SensorNode):
     """
-    Orchestrates closed-loop neural network evaluation episodes.
-    Inherits all sensor subscriptions and feature construction from SensorNode.
+    Executes closed-loop evaluation episodes for target navigation.
     """
 
-    def __init__(self):
-        # Initialize base SensorNode with the episode_runner node name
-        super().__init__(node_name='episode_runner')
+    def __init__(self, node_name: str = 'episode_runner'):
+        super().__init__(node_name=node_name)
 
-        # Neural Network policy (820 -> 64 -> 4)
+        # Policy MLP: 820 inputs -> 64 hidden -> 4 outputs
         self.nn = NeuralNetwork(input_size=820, hidden_size=64, output_size=4)
 
-        # Actuation controller attached to this node
+        # 4-DOF motion controller with feedforward trim
         self.motion = MotionController(node=self)
 
-        # Target coordinates in world space [X, Y, Z]
-        self.target_world = np.array([4.0, 1.0, -2.0], dtype=np.float64)
+        # Default target position in open water [X, Y, Z]
+        # Target located 3.5m forward, 1.5m right, 0.5m deeper (Total distance ~3.84m)
+        self.target_world = np.array([3.5, 1.5, -1.5], dtype=np.float64)
 
-        self.get_logger().info('=== [EpisodeRunner] Modular Closed-Loop Node Ready ===')
+        self.get_logger().info('=== [EpisodeRunner] Target-Only Navigation Node Ready ===')
 
+    def reset_robot(self, x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0):
+        """
+        Stops thrusters and teleports BlueROV2 to initial position.
+        """
+        self.motion.stop()
+        teleport_bluerov2(x, y, z, yaw)
+        self.reset_buffers()
 
-def run_10s_test_episode(node: EpisodeRunner, duration: float = 10.0, control_freq: float = 10.0):
-    """
-    Executes a 10-second closed-loop episode rollout:
-    Sensors -> 820 Observation -> NN Forward -> MotionController Wrench.
-    """
-    node.get_logger().info('>>> Waiting for sensory streams (Sonar, Camera, Odom)...')
-    while rclpy.ok() and not (node.has_sonar and node.has_image and node.has_odom):
-        rclpy.spin_once(node, timeout_sec=0.1)
+        # Non-blocking wait for odometry confirmation
+        t_deadline = time.time() + 5.0
+        while time.time() < t_deadline and rclpy.ok():
+            rclpy.spin_once(self, timeout_sec=0.03)
+            if np.linalg.norm(self.pos_world[:2] - np.array([x, y])) < 1.0:
+                break
 
-    node.get_logger().info('>>> All sensor streams active! Starting 10-second rollout...')
+    def compute_fitness(
+        self,
+        initial_dist: float,
+        final_dist: float,
+        reached_target: bool,
+        steps_taken: int,
+        max_steps: int,
+        total_energy: float = 0.0,
+    ) -> Dict[str, Any]:
+        """
+        Computes scalar fitness for target navigation:
+        F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty
+        """
+        # Pure progress towards target (100 points per meter approached)
+        progress_m = initial_dist - final_dist
+        progress_reward = progress_m * 100.0
 
-    start_pos = node.pos_world.copy()
-    initial_dist = np.linalg.norm(node.target_world - start_pos)
-    node.get_logger().info(f'Initial Distance to Target: {initial_dist:.2f} meters')
+        # Target reach bonus
+        target_bonus = 150.0 if reached_target else 0.0
 
-    dt = 1.0 / control_freq
-    total_steps = int(duration * control_freq)
-    start_time = time.time()
-    step = 0
+        # Time bonus for quick arrival
+        time_bonus = 50.0 * (1.0 - steps_taken / max_steps) if reached_target else 0.0
 
-    while step < total_steps and rclpy.ok():
-        step_start = time.time()
+        # Energy regularization
+        energy_penalty = -0.005 * total_energy
 
-        # 1. Pump ROS 2 callbacks to receive fresh sensor readings
-        rclpy.spin_once(node, timeout_sec=0.01)
+        total_fitness = float(progress_reward + target_bonus + time_bonus + energy_penalty)
 
-        # 2. Get full 820-dim observation directly from inherited SensorNode method
-        obs = node.get_observation(node.target_world)
+        return {
+            'total_fitness': total_fitness,
+            'progress_reward': float(progress_reward),
+            'target_bonus': float(target_bonus),
+            'time_bonus': float(time_bonus),
+            'energy_penalty': float(energy_penalty),
+            'initial_dist': float(initial_dist),
+            'final_dist': float(final_dist),
+            'progress_m': float(progress_m),
+            'reached_target': bool(reached_target),
+            'steps_taken': int(steps_taken),
+            'max_steps': int(max_steps),
+            'total_energy': float(total_energy),
+        }
 
-        # 3. Neural network forward inference
-        actions = node.nn.forward(obs)
-        surge, sway, heave, yaw = actions[0], actions[1], actions[2], actions[3]
+    def run_episode(
+        self,
+        weights: Optional[np.ndarray] = None,
+        target_pos: Optional[np.ndarray] = None,
+        max_duration: float = 10.0,
+        control_freq: float = 10.0,
+        target_threshold: float = 0.40,
+        verbose: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Runs a 10 Hz closed-loop rollout towards target_pos.
+        """
+        if weights is not None:
+            self.nn.set_weights_flat(weights)
 
-        # 4. Dispatch commands through MotionController
-        node.motion.send_cmd(surge, sway, heave, yaw)
+        if target_pos is not None:
+            self.target_world = np.asarray(target_pos, dtype=np.float64)
 
-        # 5. Diagnostic telemetry logged every second
-        if step % int(control_freq) == 0:
-            curr_dist = np.linalg.norm(node.target_world - node.pos_world)
-            elapsed = time.time() - start_time
-            status = 'COLLISION' if node.collision_detected else 'CLEAR'
-            node.get_logger().info(
-                f't={elapsed:4.1f}s | Step {step:3d}/{total_steps} | '
-                f'Target Dist: {curr_dist:.2f}m | Status: {status} | '
-                f'Actions -> Surge: {surge:+.2f}, Sway: {sway:+.2f}, Heave: {heave:+.2f}, Yaw: {yaw:+.2f}'
+        # 1. Reset robot to start position
+        self.reset_robot(0.0, 0.0, -1.0, 0.0)
+
+        # 2. Ensure initial sensor streams are alive
+        while rclpy.ok() and not (self.has_sonar and self.has_image and self.has_odom):
+            rclpy.spin_once(self, timeout_sec=0.05)
+
+        initial_dist = float(np.linalg.norm(self.target_world - self.pos_world))
+        dt = 1.0 / control_freq
+        max_steps = int(max_duration * control_freq)
+        total_energy = 0.0
+        step = 0
+        reached_target = False
+
+        if verbose:
+            self.get_logger().info(
+                f'>>> STARTING EPISODE: Target=[{self.target_world[0]:.2f}, {self.target_world[1]:.2f}, {self.target_world[2]:.2f}], Initial Dist={initial_dist:.2f}m'
             )
 
-        step += 1
-        elapsed_step = time.time() - step_start
-        time.sleep(max(0.0, dt - elapsed_step))
+        # 3. Main 10 Hz Control Loop
+        while step < max_steps and rclpy.ok():
+            step_start = time.time()
 
-    # Stop thrusters
-    node.motion.stop()
-    final_pos = node.pos_world.copy()
-    final_dist = np.linalg.norm(node.target_world - final_pos)
-    delta_progress = initial_dist - final_dist
+            # Process incoming sensor packets
+            rclpy.spin_once(self, timeout_sec=0.005)
 
-    node.get_logger().info('================ EPISODE SUMMARY ================')
-    node.get_logger().info(f'Duration: {duration:.1f}s ({step} steps executed)')
-    node.get_logger().info(f'Start Position: X={start_pos[0]:.2f}, Y={start_pos[1]:.2f}, Z={start_pos[2]:.2f}')
-    node.get_logger().info(f'Final Position: X={final_pos[0]:.2f}, Y={final_pos[1]:.2f}, Z={final_pos[2]:.2f}')
-    node.get_logger().info(f'Initial Distance: {initial_dist:.2f}m | Final Distance: {final_dist:.2f}m')
-    node.get_logger().info(f'Net Progress towards Target: {delta_progress:+.2f} meters')
-    node.get_logger().info(f'Collision Encountered: {node.collision_detected}')
-    node.get_logger().info('=================================================')
+            curr_dist = float(np.linalg.norm(self.target_world - self.pos_world))
+
+            # Early exit: Target reached!
+            if curr_dist < target_threshold:
+                reached_target = True
+                if verbose:
+                    self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
+                break
+
+            # 4. Perception observation (820-dim)
+            obs = self.get_observation(self.target_world)
+
+            # 5. Forward inference
+            actions = self.nn.forward(obs)
+            surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
+
+            # 6. Dispatch thruster command
+            self.motion.send_cmd(surge, sway, heave, yaw)
+            total_energy += float(surge**2 + sway**2 + heave**2 + yaw**2)
+
+            step += 1
+            elapsed = time.time() - step_start
+            time.sleep(max(0.0, dt - elapsed))
+
+        self.motion.stop()
+        final_dist = float(np.linalg.norm(self.target_world - self.pos_world))
+
+        return self.compute_fitness(
+            initial_dist=initial_dist,
+            final_dist=final_dist,
+            reached_target=reached_target,
+            steps_taken=step,
+            max_steps=max_steps,
+            total_energy=total_energy,
+        )
 
 
-def main(args=None):
-    rclpy.init(args=args)
-    node = EpisodeRunner()
-
+def main():
+    rclpy.init()
+    runner = EpisodeRunner()
     try:
-        run_10s_test_episode(node, duration=10.0, control_freq=10.0)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
+        res = runner.run_episode(verbose=True)
+        print("Episode Result:", res)
     finally:
-        node.motion.stop()
-        node.destroy_node()
+        runner.motion.stop()
+        runner.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
 

@@ -46,8 +46,9 @@ class SensorNode(Node):
     Authoritative ROS 2 perception node and base class for sensor acquisition.
     """
 
-    def __init__(self, node_name: str = 'sensor_node'):
-        super().__init__(node_name)
+    def __init__(self, node_name: str = 'sensor_node', use_sim_time: bool = True):
+        overrides = [rclpy.parameter.Parameter('use_sim_time', rclpy.parameter.Parameter.Type.BOOL, use_sim_time)]
+        super().__init__(node_name, parameter_overrides=overrides)
 
         # Sonar constants
         self.target_sonar_rays = 45
@@ -96,10 +97,11 @@ class SensorNode(Node):
         cleaned = []
         collision = False
         for r in raw_ranges:
-            if math.isnan(r) or r < range_min:
-                cleaned.append(0.0)
-            elif math.isinf(r) or r >= range_max:
+            if math.isnan(r) or math.isinf(r) or r >= range_max:
                 cleaned.append(1.0)
+            elif r < range_min:
+                cleaned.append(0.0)
+                collision = True
             else:
                 cleaned.append(r / range_max)
                 if r < self.collision_threshold:

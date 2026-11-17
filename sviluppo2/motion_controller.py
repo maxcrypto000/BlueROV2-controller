@@ -31,17 +31,26 @@ class MotionController:
         self.max_heave_force = 25.0
         self.max_yaw_torque = 10.0
 
+        # Feedforward buoyancy compensation trim force (-1.1 N on Z axis)
+        self.buoyancy_trim_force = -1.1
+
         # Publisher for Wrench
         self.wrench_pub = self.node.create_publisher(Wrench, '/bluerov2/wrench', 10)
 
-    def send_cmd(self, surge: float, sway: float, heave: float, yaw: float):
+    def send_cmd(self, surge: float, sway: float, heave: float, yaw: float, apply_trim: bool = True):
         """
         Sends clamped 4-DOF forces/torques to thruster_manager.
+        Includes feedforward buoyancy trim compensation (-1.1 N on Z axis) so heave=0 maintains depth.
         """
         msg = Wrench()
         msg.force.x = float(np.clip(surge, -1.0, 1.0) * self.max_surge_force)
         msg.force.y = float(np.clip(sway, -1.0, 1.0) * self.max_sway_force)
-        msg.force.z = float(np.clip(heave, -1.0, 1.0) * self.max_heave_force)
+        
+        heave_cmd = float(np.clip(heave, -1.0, 1.0) * self.max_heave_force)
+        if apply_trim:
+            heave_cmd += self.buoyancy_trim_force
+        msg.force.z = float(np.clip(heave_cmd, -self.max_heave_force, self.max_heave_force))
+
         msg.torque.z = float(np.clip(yaw, -1.0, 1.0) * self.max_yaw_torque)
         msg.torque.x = 0.0
         msg.torque.y = 0.0
