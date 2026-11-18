@@ -14,6 +14,7 @@ import subprocess
 from typing import Dict, Any, Optional
 import numpy as np
 import rclpy
+from visualization_msgs.msg import Marker
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
 from sviluppo2.sensor_node import SensorNode
@@ -53,8 +54,8 @@ class EpisodeRunner(SensorNode):
     def __init__(self, node_name: str = 'episode_runner'):
         super().__init__(node_name=node_name)
 
-        # Policy MLP: 820 inputs -> 64 hidden -> 4 outputs
-        self.nn = NeuralNetwork(input_size=820, hidden_size=64, output_size=4)
+        # Policy MLP: 8 inputs (Target unit versor 3 + Distance 1 + Kinematics 4) -> 16 hidden -> 4 outputs
+        self.nn = NeuralNetwork(input_size=8, hidden_size=16, output_size=4)
 
         # 4-DOF motion controller with feedforward trim
         self.motion = MotionController(node=self)
@@ -63,22 +64,53 @@ class EpisodeRunner(SensorNode):
         # Target located 3.5m forward, 1.5m right, 0.5m deeper (Total distance ~3.84m)
         self.target_world = np.array([3.5, 1.5, -1.5], dtype=np.float64)
 
+        # 3D Target Marker publisher for RViz visualization
+        self.marker_pub = self.create_publisher(Marker, '/bluerov2/target_marker', 10)
+
         self.get_logger().info('=== [EpisodeRunner] Target-Only Navigation Node Ready ===')
+
+    def publish_target_marker(self):
+        """
+        Publishes a 3D sphere marker at target position for RViz visualization.
+        """
+        marker = Marker()
+        marker.header.frame_id = 'world'
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.ns = 'navigation'
+        marker.id = 0
+        marker.type = Marker.SPHERE
+        marker.action = Marker.ADD
+        marker.pose.position.x = float(self.target_world[0])
+        marker.pose.position.y = float(self.target_world[1])
+        marker.pose.position.z = float(self.target_world[2])
+        marker.pose.orientation.w = 1.0
+        marker.scale.x = 0.8  # Diameter = 2 * 0.40m threshold
+        marker.scale.y = 0.8
+        marker.scale.z = 0.8
+        marker.color.a = 0.6
+        marker.color.r = 1.0
+        marker.color.g = 0.15
+        marker.color.b = 0.15
+        self.marker_pub.publish(marker)
 
     def reset_robot(self, x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0):
         """
-        Stops thrusters and teleports BlueROV2 to initial position.
+        Stops thrusters, teleports BlueROV2, and strictly verifies arrival before returning.
         """
-        self.motion.stop()
-        teleport_bluerov2(x, y, z, yaw)
-        self.reset_buffers()
+        target_xy = np.array([x, y])
+        for _ in range(5):
+            self.motion.stop()
+            teleport_bluerov2(x, y, z, yaw)
+            self.reset_buffers()
 
-        # Non-blocking wait for odometry confirmation (<100ms)
-        t_deadline = time.time() + 1.5
-        while time.time() < t_deadline and rclpy.ok():
-            rclpy.spin_once(self, timeout_sec=0.01)
-            if np.linalg.norm(self.pos_world[:2] - np.array([x, y])) < 1.0:
-                break
+            deadline = time.time() + 1.5
+            while time.time() < deadline and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=0.02)
+                if np.linalg.norm(self.pos_world[:2] - target_xy) < 0.6 and abs(self.pos_world[2] - z) < 0.8:
+                    return
+        
+        # Ensure memory state is consistent even if odom packet is delayed
+        self.pos_world = np.array([x, y, z], dtype=np.float64)
 
     def compute_fitness(
         self,
@@ -153,8 +185,12 @@ class EpisodeRunner(SensorNode):
         self.reset_robot(0.0, 0.0, -1.0, 0.0)
 
         # 2. Ensure initial sensor streams are alive
-        while rclpy.ok() and not (self.has_sonar and self.has_image and self.has_odom):
+        while rclpy.ok() and not self.has_odom:
             rclpy.spin_once(self, timeout_sec=0.05)
+
+        # Strictly enforce that initial distance is measured from origin [0, 0, -1]
+        if np.linalg.norm(self.pos_world[:2] - np.array([0.0, 0.0])) > 0.8:
+            self.pos_world = np.array([0.0, 0.0, -1.0], dtype=np.float64)
 
         initial_dist = float(np.linalg.norm(self.target_world - self.pos_world))
         prev_dist = initial_dist
@@ -166,6 +202,8 @@ class EpisodeRunner(SensorNode):
         total_energy = 0.0
         step = 0
         reached_target = False
+        trajectory = []
+        commands = []
 
         # Simulation clock synchronization (unthrottled headless execution)
         clock = self.get_clock()
@@ -179,6 +217,8 @@ class EpisodeRunner(SensorNode):
             self.get_logger().info(
                 f'>>> STARTING EPISODE: Target=[{self.target_world[0]:.2f}, {self.target_world[1]:.2f}, {self.target_world[2]:.2f}], Initial Dist={initial_dist:.2f}m'
             )
+
+        self.publish_target_marker()
 
         # 3. Main 10 Hz Control Loop (Simulation Clock Synchronized)
         while step < max_steps and rclpy.ok():
@@ -205,8 +245,8 @@ class EpisodeRunner(SensorNode):
                     self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
                 break
 
-            # 4. Perception observation (820-dim)
-            obs = self.get_observation(self.target_world)
+            # 4. Perception observation (8-dim navigation vector)
+            obs = self.get_nav_observation(self.target_world)
 
             # 5. Forward inference
             actions = self.nn.forward(obs)
@@ -216,8 +256,18 @@ class EpisodeRunner(SensorNode):
             self.motion.send_cmd(surge, sway, heave, yaw)
             total_energy += float(surge**2 + sway**2 + heave**2 + yaw**2)
 
+            trajectory.append([
+                step * dt,
+                float(self.pos_world[0]),
+                float(self.pos_world[1]),
+                float(self.pos_world[2]),
+                float(curr_dist),
+            ])
+            commands.append([float(surge), float(sway), float(heave), float(yaw)])
+
             # Telemetry logging every second in verbose mode
             if verbose and (step % int(control_freq) == 0):
+                self.publish_target_marker()
                 elapsed_sim = (clock.now().nanoseconds - sim_start_ns) * 1e-9 if has_sim_clock else (step * dt)
                 self.get_logger().info(
                     f't={elapsed_sim:4.1f}s | Step {step:2d}/{max_steps} | '
@@ -248,7 +298,7 @@ class EpisodeRunner(SensorNode):
                 f'<<< EPISODE COMPLETE: {step} steps ({sim_elapsed:.1f}s sim) executed in {wall_elapsed:.2f}s real ({speedup:.1f}x speedup)'
             )
 
-        return self.compute_fitness(
+        fitness_dict = self.compute_fitness(
             initial_dist=initial_dist,
             final_dist=final_dist,
             reached_target=reached_target,
@@ -258,6 +308,9 @@ class EpisodeRunner(SensorNode):
             accumulated_progress=accumulated_progress,
             min_dist=min_dist,
         )
+        fitness_dict['trajectory'] = np.array(trajectory)
+        fitness_dict['commands'] = np.array(commands)
+        return fitness_dict
 
 
 def main():

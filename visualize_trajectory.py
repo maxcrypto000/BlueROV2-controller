@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Trajectory Visualizer for BlueROV2 Target-Only Navigation.
+Plots:
+  1. 3D Spatial Trajectory: Robot path, Start [0,0,-1], Target [3.5, 1.5, -1.5], and Target Threshold Sphere (r=0.4m).
+  2. Telemetry Subplots: Distance to target, Depth (Z), and Thruster Commands (Surge, Sway, Heave, Yaw) over time.
+
+Usage:
+  python3 visualize_trajectory.py
+  python3 visualize_trajectory.py --csv eval_trajectory.csv --save my_plot.png
+"""
+
+import argparse
+import os
+import sys
+import numpy as np
+import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D
+
+
+def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eval_trajectory.png", show: bool = True):
+    if not os.path.exists(csv_path):
+        print(f"[ERRORE] File traiettoria non trovato: {csv_path}")
+        print("         Esegui prima la valutazione: python3 evaluate_model.py")
+        sys.exit(1)
+
+    # Header: time,x,y,z,dist,surge,sway,heave,yaw
+    data = np.genfromtxt(csv_path, delimiter=",", skip_header=1)
+    if data.ndim == 1:
+        data = data.reshape(1, -1)
+
+    time_pts = data[:, 0]
+    x_pts = data[:, 1]
+    y_pts = data[:, 2]
+    z_pts = data[:, 3]
+    dist_pts = data[:, 4]
+    surge_pts = data[:, 5]
+    sway_pts = data[:, 6]
+    heave_pts = data[:, 7]
+    yaw_pts = data[:, 8]
+
+    target = np.array([3.5, 1.5, -1.5])
+    start = np.array([0.0, 0.0, -1.0])
+    threshold = 0.40
+
+    min_dist = np.min(dist_pts)
+    final_dist = dist_pts[-1]
+    reached = np.any(dist_pts < threshold)
+
+    # Setup Figure (1 large 3D plot + 3 side subplots)
+    fig = plt.figure(figsize=(16, 9))
+    fig.suptitle(
+        f"BlueROV2 Valutazione Volo 3D | Target Reached: {'SI' if reached else 'NO'} | Min Dist: {min_dist:.2f}m",
+        fontsize=14,
+        fontweight='bold',
+    )
+
+    # -------------------------------------------------------------
+    # 1. 3D Subplot (Left)
+    # -------------------------------------------------------------
+    ax3d = fig.add_subplot(1, 2, 1, projection='3d')
+
+    # Trajectory curve
+    ax3d.plot(x_pts, y_pts, z_pts, color='royalblue', linewidth=2.5, label='Traiettoria BlueROV2')
+
+    # Markers for Start and End
+    ax3d.scatter([start[0]], [start[1]], [start[2]], color='green', s=120, marker='o', label=f'Start ({start[0]}, {start[1]}, {start[2]})')
+    ax3d.scatter([x_pts[-1]], [y_pts[-1]], [z_pts[-1]], color='darkblue', s=100, marker='s', label=f'Fine ({x_pts[-1]:.2f}, {y_pts[-1]:.2f}, {z_pts[-1]:.2f})')
+
+    # Target Marker
+    ax3d.scatter([target[0]], [target[1]], [target[2]], color='red', s=180, marker='*', label=f'Target ({target[0]}, {target[1]}, {target[2]})')
+
+    # Target Sphere (Radius 0.40m)
+    u = np.linspace(0, 2 * np.pi, 20)
+    v = np.linspace(0, np.pi, 20)
+    xs = target[0] + threshold * np.outer(np.cos(u), np.sin(v))
+    ys = target[1] + threshold * np.outer(np.sin(u), np.sin(v))
+    zs = target[2] + threshold * np.outer(np.ones(np.size(u)), np.cos(v))
+    ax3d.plot_wireframe(xs, ys, zs, color='red', alpha=0.25, linewidth=0.6)
+
+    # Water Surface Reference (Z = 0)
+    x_range = np.linspace(min(min(x_pts), start[0], target[0]) - 0.5, max(max(x_pts), start[0], target[0]) + 0.5, 5)
+    y_range = np.linspace(min(min(y_pts), start[1], target[1]) - 0.5, max(max(y_pts), start[1], target[1]) + 0.5, 5)
+    Xw, Yw = np.meshgrid(x_range, y_range)
+    Zw = np.zeros_like(Xw)
+    ax3d.plot_surface(Xw, Yw, Zw, alpha=0.10, color='deepskyblue')
+
+    ax3d.set_xlabel('X [m] (Nord)', fontsize=10)
+    ax3d.set_ylabel('Y [m] (Est)', fontsize=10)
+    ax3d.set_zlabel('Z [m] (Profondità)', fontsize=10)
+    ax3d.set_title("Ricostruzione Traiettoria 3D in Gazebo", fontsize=12)
+    ax3d.legend(loc='upper left', fontsize=9)
+    ax3d.grid(True, linestyle='--', alpha=0.5)
+
+    # -------------------------------------------------------------
+    # 2. Right Column Subplots (Distance, Depth, Commands)
+    # -------------------------------------------------------------
+    # Distance to Target
+    ax_dist = fig.add_subplot(3, 2, 2)
+    ax_dist.plot(time_pts, dist_pts, color='crimson', linewidth=2, label='Distanza dal Target')
+    ax_dist.axhline(threshold, color='green', linestyle='--', linewidth=1.5, label=f'Soglia Successo ({threshold}m)')
+    ax_dist.set_ylabel('Distanza [m]', fontsize=10)
+    ax_dist.set_title('Distanza dal Target vs Tempo', fontsize=11)
+    ax_dist.legend(loc='upper right', fontsize=8)
+    ax_dist.grid(True, linestyle=':', alpha=0.6)
+
+    # Depth (Z)
+    ax_depth = fig.add_subplot(3, 2, 4)
+    ax_depth.plot(time_pts, z_pts, color='navy', linewidth=2, label='Profondità Z Robot')
+    ax_depth.axhline(target[2], color='red', linestyle='--', linewidth=1.5, label=f'Target Z ({target[2]:.1f}m)')
+    ax_depth.axhline(0.0, color='deepskyblue', linestyle='-', linewidth=1.0, label='Superficie (Z=0)')
+    ax_depth.set_ylabel('Z [m]', fontsize=10)
+    ax_depth.set_title('Profondità Robot vs Tempo', fontsize=11)
+    ax_depth.legend(loc='lower right', fontsize=8)
+    ax_depth.grid(True, linestyle=':', alpha=0.6)
+
+    # Thruster Commands
+    ax_cmd = fig.add_subplot(3, 2, 6)
+    ax_cmd.plot(time_pts, surge_pts, label='Surge (avanti/indietro)', color='tab:blue', linewidth=1.5)
+    ax_cmd.plot(time_pts, sway_pts, label='Sway (laterale)', color='tab:orange', linewidth=1.2)
+    ax_cmd.plot(time_pts, heave_pts, label='Heave (verticale)', color='tab:green', linewidth=1.5)
+    ax_cmd.plot(time_pts, yaw_pts, label='Yaw (rotazione)', color='tab:red', linewidth=1.5)
+    ax_cmd.set_xlabel('Tempo Simulato [s]', fontsize=10)
+    ax_cmd.set_ylabel('Comando [-1, +1]', fontsize=10)
+    ax_cmd.set_ylim([-1.15, 1.15])
+    ax_cmd.set_title('Comandi di Azionamento Motori', fontsize=11)
+    ax_cmd.legend(loc='upper right', ncol=2, fontsize=8)
+    ax_cmd.grid(True, linestyle=':', alpha=0.6)
+
+    plt.tight_layout()
+    plt.savefig(save_path, dpi=150)
+    print(f"\n[PLOT] Grafico salvato con successo in: {save_path}")
+
+    # Show window if display is available
+    if show and "DISPLAY" in os.environ and os.environ["DISPLAY"]:
+        try:
+            print("[PLOT] Apertura finestra interattiva (ruota con il mouse per esplorare la vista 3D)...")
+            plt.show()
+        except Exception as e:
+            print(f"[INFO] Impossibile aprire finestra GUI ({e}), immagine salvata su file.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Visualizza la traiettoria 3D del BlueROV2 salvata da evaluate_model.py")
+    parser.add_argument("--csv", type=str, default="eval_trajectory.csv", help="File CSV dei dati di traiettoria")
+    parser.add_argument("--save", type=str, default="eval_trajectory.png", help="Nome file immagine PNG di output")
+    parser.add_argument("--no-show", action="store_true", help="Non aprire la finestra interattiva GUI (solo salva PNG)")
+    args = parser.parse_args()
+
+    plot_trajectory(csv_path=args.csv, save_path=args.save, show=not args.no_show)
+
+
+if __name__ == '__main__':
+    main()
+

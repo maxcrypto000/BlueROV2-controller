@@ -26,3 +26,4 @@ weights = raw.item()['best_theta'] if (raw.ndim == 0 and isinstance(raw.item(), 
 print(f'Parametri caricati: {weights.shape[0]:,} | Min: {weights.min():.4f} | Max: {weights.max():.4f}')
 "
 Write-Host "Download completato con successo!" -ForegroundColor Green
+

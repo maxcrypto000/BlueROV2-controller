@@ -35,6 +35,13 @@ def evaluate(model_path: str = "best_model.npy", duration: float = 15.0):
     rclpy.init()
     runner = EpisodeRunner()
 
+    if weights.shape[0] != runner.nn.total_params:
+        print(f"[ERRORE] Il file '{model_path}' contiene {weights.shape[0]:,} pesi, mentre la rete snella ne richiede {runner.nn.total_params}.")
+        print("         Avvia prima il nuovo addestramento con: ros2 run sviluppo2 evolution --epochs 15 --pop-size 10\n")
+        runner.destroy_node()
+        rclpy.shutdown()
+        sys.exit(1)
+
     try:
         print("=" * 65)
         print("   VALUTAZIONE MODELLO â€” NAVIGAZIONE TARGET IN ACQUA LIBERA")
@@ -61,6 +68,18 @@ def evaluate(model_path: str = "best_model.npy", duration: float = 15.0):
         print(f"  * Step Eseguiti:        {res['steps_taken']}/{res['max_steps']}")
         print(f"  * Fitness Totale:       {res['total_fitness']:+.2f}")
         print("=" * 65 + "\n")
+
+        # Salvataggio dati traiettoria per visualizzazione 3D
+        if 'trajectory' in res and len(res['trajectory']) > 0:
+            traj = res['trajectory']
+            cmds = res['commands']
+            # Header: time,x,y,z,dist,surge,sway,heave,yaw
+            combined = np.hstack([traj, cmds])
+            csv_path = "eval_trajectory.csv"
+            header = "time,x,y,z,dist,surge,sway,heave,yaw"
+            np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
+            print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
+            print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py\n")
 
     finally:
         runner.motion.stop()

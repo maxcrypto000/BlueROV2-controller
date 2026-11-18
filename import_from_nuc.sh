@@ -42,3 +42,4 @@ echo "DOWNLOAD COMPLETATO! Per visualizzare il drone in Gazebo 3D:"
 echo "  Terminale 1: ros2 launch sviluppo2 open_ocean.launch.py gui:=true"
 echo "  Terminale 2: python3 evaluate_model.py --model best_model.npy"
 echo "======================================================================"
+

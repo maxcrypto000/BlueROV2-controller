@@ -198,6 +198,42 @@ class SensorNode(Node):
 
         return np.concatenate([sonar_feats, cam_feats, target_feat, kinematics]).astype(np.float64)
 
+    def get_nav_observation(self, target_world: np.ndarray) -> np.ndarray:
+        """
+        Builds a compact 8-dimensional navigation observation vector:
+        1. Target direction unit vector in robot body frame (3 dims, in [-1.0, +1.0]):
+           - u_x: forward (+) / backward (-) -> maps directly to Surge
+           - u_y: left (+) / right (-)       -> maps directly to Sway / Yaw
+           - u_z: up (+) / down (-)          -> maps directly to Heave
+        2. Normalized distance to target (1 dim, in [0.0, 1.0]):
+           - dist / target_ref_range
+        3. Kinematic velocities in body frame (4 dims, in [-1.0, +1.0]):
+           - v_x, v_y, v_z, omega_z
+        """
+        delta_world = np.asarray(target_world, dtype=np.float64) - self.pos_world
+        dist = float(np.linalg.norm(delta_world))
+
+        R = quat_to_rot_matrix(
+            self.quat_world[0], self.quat_world[1], self.quat_world[2], self.quat_world[3]
+        )
+        delta_body = R.T @ delta_world
+
+        if dist > 1e-4:
+            target_dir = delta_body / dist
+        else:
+            target_dir = np.zeros(3, dtype=np.float64)
+
+        norm_dist = np.array([np.clip(dist / self.target_ref_range, 0.0, 1.0)], dtype=np.float64)
+
+        kinematics = np.array([
+            np.clip(self.linear_vel_body[0] / 1.5, -1.0, 1.0),
+            np.clip(self.linear_vel_body[1] / 1.5, -1.0, 1.0),
+            np.clip(self.linear_vel_body[2] / 1.5, -1.0, 1.0),
+            np.clip(self.angular_vel_z / 1.0, -1.0, 1.0),
+        ], dtype=np.float64)
+
+        return np.concatenate([target_dir, norm_dist, kinematics]).astype(np.float64)
+
     def timer_callback(self):
         sonar_ok = self.has_sonar
         image_ok = self.has_image

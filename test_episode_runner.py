@@ -49,23 +49,24 @@ def test_episode_runner():
     # Ingest synthetic image frame (16x16 dummy via empty buffer)
     # Target is set at [4.0, 1.0, -2.0]
     obs = node.get_observation(node.target_world)
+    nav_obs = node.get_nav_observation(node.target_world)
 
     # Test 3: Input dimension verification
-    expected_dim = 820
-    assert len(obs) == expected_dim, (
-        f"Observation vector size error: expected {expected_dim}, got {len(obs)}"
-    )
-    print(f'[PASS] Observation vector correctly structured with exactly {len(obs)} dimensions:')
-    print(f'       - Sonar:      45 features')
-    print(f'       - Camera:    768 features (3 frames x 16x16)')
-    print(f'       - Target:      3 features (body delta direction)')
-    print(f'       - Kinematics:  4 features (vx, vy, vz, yaw_rate)')
+    assert len(obs) == 820, f"Full observation vector error: expected 820, got {len(obs)}"
+    assert len(nav_obs) == 8, f"Navigation observation vector error: expected 8, got {len(nav_obs)}"
+    print(f'[PASS] Full observation vector preserved with exactly {len(obs)} dimensions (Sonar: 45, Camera: 768, Target: 3, Kinematics: 4)')
+    print(f'[PASS] Compact navigation observation vector verified with exactly {len(nav_obs)} dimensions:')
+    print(f'       - Target Direction Versor: 3 features (ux, uy, uz) in body frame: {nav_obs[:3].round(3)}')
+    print(f'       - Normalized Distance:     1 feature: {nav_obs[3]:.3f}')
+    print(f'       - Kinematics (Velocities): 4 features (vx, vy, vz, yaw_rate): {nav_obs[4:].round(3)}')
 
-    # Test 4: Neural network forward inference within the loop
-    actions = node.nn.forward(obs)
+    # Test 4: Neural network forward inference with 8-dim navigation input
+    assert node.nn.input_size == 8, f"NN input size error: expected 8, got {node.nn.input_size}"
+    assert node.nn.param_count == 212, f"NN param count error: expected 212, got {node.nn.param_count}"
+    actions = node.nn.forward(nav_obs)
     assert actions.shape == (4,), f"Action output shape error: {actions.shape}"
     assert np.all(actions >= -1.0) and np.all(actions <= 1.0), "Actions outside [-1.0, 1.0]"
-    print(f'[PASS] Neural network closed-loop inference output: {actions.round(3)}')
+    print(f'[PASS] Lightweight MLP ({node.nn.param_count} weights) inference output: {actions.round(3)}')
     print('================ ALL EPISODE RUNNER TESTS PASSED! ================\n')
 
     node.destroy_node()

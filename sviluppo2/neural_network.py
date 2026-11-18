@@ -35,6 +35,10 @@ class NeuralNetwork:
         # Initialize with Xavier uniform distribution
         self.init_xavier()
 
+    @property
+    def param_count(self) -> int:
+        return self.total_params
+
     def init_xavier(self):
         """
         Initializes weights using the Xavier/Glorot uniform distribution.
