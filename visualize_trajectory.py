@@ -44,6 +44,12 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
         target = np.array([data[0, 9], data[0, 10], data[0, 11]])
     else:
         target = np.array([3.5, 1.5, -1.5])
+
+    # Read obstacle from CSV if available (Dynamic obstacle pillar)
+    if data.shape[1] >= 14:
+        obs_x, obs_y = float(data[0, 12]), float(data[0, 13])
+    else:
+        obs_x, obs_y = 1.8, 0.7
     start = np.array([0.0, 0.0, -1.0])
     threshold = 0.40
 

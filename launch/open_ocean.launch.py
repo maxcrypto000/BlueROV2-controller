@@ -135,12 +135,13 @@ def generate_world_sdf(
       </link>
     </model>
 
-    <!-- Visual Target Marker: Glowing Green Sphere (no collision geometry) -->
+    <!-- Visual Target Marker: Glowing Green Sphere (no collision geometry, invisible to sonar rays) -->
     <model name="target_marker">
       <static>true</static>
       <pose>{tx:.3f} {ty:.3f} {tz:.3f} 0 0 0</pose>
       <link name="target_link">
         <visual name="target_visual">
+          <visibility_flags>0</visibility_flags>
           <geometry>
             <sphere>
               <radius>0.28</radius>

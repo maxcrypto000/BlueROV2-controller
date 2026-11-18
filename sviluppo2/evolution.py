@@ -11,7 +11,7 @@ import sys
 import time
 from typing import Dict, List, Optional, Tuple
 import numpy as np
-from sviluppo2.environment import sample_epoch_targets
+from sviluppo2.environment import sample_epoch_scenarios
 
 
 class EvolutionStrategy:
@@ -205,13 +205,12 @@ def train_es(
     for epoch in range(start_epoch, num_epochs + 1):
         epoch_t0 = time.time()
 
-        # Sample M deterministic targets for this epoch (Common Random Numbers across candidates)
-        epoch_targets = sample_epoch_targets(
+        # Sample M deterministic scenarios (Target + Obstacle in cone) for this epoch (CRN)
+        epoch_scenarios = sample_epoch_scenarios(
             epoch=epoch,
             num_samples=mc_samples,
             base_seed=base_seed,
-            min_dist=2.0,
-            max_dist=4.5,
+            cone_angle_deg=30.0,
         )
 
         # Sample population
@@ -220,10 +219,11 @@ def train_es(
 
         for p, candidate_theta in enumerate(candidates):
             candidate_fits = []
-            for target_m in epoch_targets:
+            for scen in epoch_scenarios:
                 res = runner.run_episode(
                     weights=candidate_theta,
-                    target_pos=target_m,
+                    target_pos=scen['target'],
+                    obstacle_pos=scen['obstacle'],
                     max_duration=duration,
                     verbose=False,
                 )

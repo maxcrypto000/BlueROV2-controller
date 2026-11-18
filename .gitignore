@@ -1,0 +1,17 @@
+# ROS 2 build directories
+build/
+install/
+log/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Environments & IDEs
+.vscode/
+.idea/
+*.swp
+*~
+

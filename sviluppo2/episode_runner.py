@@ -20,14 +20,14 @@ from sviluppo2.neural_network import NeuralNetwork
 from sviluppo2.sensor_node import SensorNode
 
 
-def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0) -> bool:
+def teleport_model(name: str, x: float, y: float, z: float, yaw: float = 0.0) -> bool:
     """
-    Instantly teleports BlueROV2 model in Gazebo Fortress (<5ms).
+    Instantly teleports any model (bluerov2, obstacle_pillar, target_marker) in Gazebo Fortress (<5ms).
     """
     qw = float(np.cos(yaw / 2.0))
     qz = float(np.sin(yaw / 2.0))
     req = (
-        f'name: "bluerov2", '
+        f'name: "{name}", '
         f'position: {{x: {x:.3f}, y: {y:.3f}, z: {z:.3f}}}, '
         f'orientation: {{x: 0.0, y: 0.0, z: {qz:.4f}, w: {qw:.4f}}}'
     )
@@ -46,6 +46,18 @@ def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: floa
         return False
 
 
+def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0) -> bool:
+    return teleport_model("bluerov2", x, y, z, yaw)
+
+
+def teleport_obstacle(x: float, y: float, z: float = -2.0) -> bool:
+    return teleport_model("obstacle_pillar", x, y, z)
+
+
+def teleport_target(x: float, y: float, z: float) -> bool:
+    return teleport_model("target_marker", x, y, z)
+
+
 class EpisodeRunner(SensorNode):
     """
     Executes closed-loop evaluation episodes for target navigation.
@@ -61,8 +73,10 @@ class EpisodeRunner(SensorNode):
         self.motion = MotionController(node=self)
 
         # Default target position in open water [X, Y, Z]
-        # Target located 3.5m forward, 1.5m right, 0.5m deeper (Total distance ~3.84m)
         self.target_world = np.array([3.5, 1.5, -1.5], dtype=np.float64)
+
+        # Default obstacle pillar position in open water [X, Y, Z]
+        self.obstacle_world = np.array([1.8, 0.7, -2.0], dtype=np.float64)
 
         # 3D Target Marker publisher for RViz visualization
         self.marker_pub = self.create_publisher(Marker, '/bluerov2/target_marker', 10)
@@ -175,19 +189,25 @@ class EpisodeRunner(SensorNode):
         self,
         weights: Optional[np.ndarray] = None,
         target_pos: Optional[np.ndarray] = None,
+        obstacle_pos: Optional[np.ndarray] = None,
         max_duration: float = 15.0,
         control_freq: float = 10.0,
         target_threshold: float = 0.40,
         verbose: bool = True,
     ) -> Dict[str, Any]:
         """
-        Runs a 10 Hz closed-loop rollout towards target_pos.
+        Runs a 10 Hz closed-loop rollout towards target_pos with dynamic obstacle avoidance.
         """
         if weights is not None:
             self.nn.set_weights_flat(weights)
 
         if target_pos is not None:
             self.target_world = np.asarray(target_pos, dtype=np.float64)
+            teleport_target(self.target_world[0], self.target_world[1], self.target_world[2])
+
+        if obstacle_pos is not None:
+            self.obstacle_world = np.asarray(obstacle_pos, dtype=np.float64)
+            teleport_obstacle(self.obstacle_world[0], self.obstacle_world[1], self.obstacle_world[2])
 
         # 1. Reset robot to start position
         self.reset_robot(0.0, 0.0, -1.0, 0.0)
@@ -247,21 +267,21 @@ class EpisodeRunner(SensorNode):
             if curr_dist < min_dist:
                 min_dist = curr_dist
 
-            # Early exit: Collision detected via Sonar (<0.40m) or geometric pillar proximity (<0.50m)
-            pillar_dist = float(np.linalg.norm(self.pos_world[:2] - np.array([1.8, 0.7])))
-            if self.collision_detected or pillar_dist < 0.50:
+            # Early exit: Target reached! (checked first so target proximity is never penalized)
+            if curr_dist < target_threshold:
+                reached_target = True
+                if verbose:
+                    self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
+                break
+
+            # Early exit: Collision detected via geometric pillar proximity (<0.50m) or Sonar (<0.40m) outside target arrival zone
+            pillar_dist = float(np.linalg.norm(self.pos_world[:2] - self.obstacle_world[:2]))
+            if pillar_dist < 0.20 or (self.collision_detected and curr_dist > 0.60):
                 collision_occurred = True
                 if verbose:
                     self.get_logger().warn(
                         f'[COLLISION] Hit obstacle at step {step}! (Sonar: {self.collision_detected}, PillarDist: {pillar_dist:.2f}m)'
                     )
-                break
-
-            # Early exit: Target reached!
-            if curr_dist < target_threshold:
-                reached_target = True
-                if verbose:
-                    self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
                 break
 
             # 4. Perception observation (53-dim sonar + navigation vector)

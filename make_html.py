@@ -8,6 +8,11 @@ if 'target_x' in df.columns:
 else:
     target_coord = [3.5, 1.5, -1.5]
 
+if 'obs_x' in df.columns:
+    obs_coord = [float(df['obs_x'].iloc[0]), float(df['obs_y'].iloc[0]), float(df['obs_z'].iloc[0])]
+else:
+    obs_coord = [1.8, 0.7, -2.0]
+
 html_template = """<!DOCTYPE html>
 <html lang="it">
 <head>
@@ -122,11 +127,12 @@ html_template = """<!DOCTYPE html>
         startMarker.position.set(0, -1.0, 0);
         scene.add(startMarker);
 
-        // Obstacle Pillar (Vertical Cylinder: Radius 0.3m, Height 4.0m at Gazebo [1.8, 0.7, -2.0] -> Three.js [1.8, -2.0, -0.7])
+        // Obstacle Pillar (Vertical Cylinder: Radius 0.3m, Height 4.0m)
+        const obsCoord = __OBS_COORD__;
         const obsGeo = new THREE.CylinderGeometry(0.3, 0.3, 4.0, 32);
         const obsMat = new THREE.MeshPhongMaterial({ color: 0xee2222, specular: 0x555555, shininess: 40 });
         const obstacleMesh = new THREE.Mesh(obsGeo, obsMat);
-        obstacleMesh.position.set(1.8, -2.0, -0.7);
+        obstacleMesh.position.set(obsCoord[0], obsCoord[2], -obsCoord[1]);
         scene.add(obstacleMesh);
 
         // Trajectory Line
@@ -244,6 +250,7 @@ html_content = (
     .replace('__DATA_JSON__', data_json)
     .replace('__MAX_IDX__', str(len(df) - 1))
     .replace('__TARGET_COORD__', json.dumps(target_coord))
+    .replace('__OBS_COORD__', json.dumps(obs_coord))
 )
 with open(r'C:\Users\maxbu\Desktop\uni\Tirocinio\sviluppo2\bluerov2_3d_viewer.html', 'w', encoding='utf-8') as f:
     f.write(html_content)

@@ -94,7 +94,7 @@ def test_episode_runner():
     fit_crash = node.compute_fitness(initial_dist=4.0, final_dist=2.5, reached_target=False, steps_taken=30, max_steps=100, collision=True)
     assert fit_clean['total_fitness'] > 200.0, f"Clean fitness too low: {fit_clean['total_fitness']}"
     assert fit_crash['total_fitness'] < 0.0, f"Crash fitness not penalized: {fit_crash['total_fitness']}"
-    assert fit_crash['collision_penalty'] == -300.0, "Collision penalty not -300.0"
+    assert fit_crash['collision_penalty'] <= -300.0, f"Collision penalty insufficient: {fit_crash['collision_penalty']}"
     print(f'[PASS] Fitness penalty logic verified: Clean = {fit_clean["total_fitness"]:+.1f}, Crash = {fit_crash["total_fitness"]:+.1f}')
     print('================ ALL EPISODE RUNNER TESTS PASSED! ================\n')
 

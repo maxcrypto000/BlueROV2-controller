@@ -11,7 +11,7 @@ import sys
 from typing import Optional
 import numpy as np
 import rclpy
-from sviluppo2.environment import sample_random_target
+from sviluppo2.environment import sample_scenario
 from sviluppo2.episode_runner import EpisodeRunner
 
 
@@ -20,6 +20,7 @@ def evaluate(
     duration: float = 15.0,
     seed: Optional[int] = None,
     target_override: Optional[np.ndarray] = None,
+    obstacle_override: Optional[np.ndarray] = None,
 ):
     if not os.path.exists(model_path):
         if os.path.exists("/tmp/es_checkpoint_latest.npy"):
@@ -50,29 +51,44 @@ def evaluate(
         rclpy.shutdown()
         sys.exit(1)
 
-    # Determina coordinate del target: manuale o casuale sferico con seed
+    # Determina coordinate del target e dell'ostacolo nel cono
     if target_override is not None:
         target = np.asarray(target_override, dtype=np.float64)
         target_info = f"Manuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}]"
+        if obstacle_override is not None:
+            obstacle = np.asarray(obstacle_override, dtype=np.float64)
+            obs_info = f"Manuale [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}]"
+        else:
+            obstacle = np.array([1.8, 0.7, -2.0], dtype=np.float64)
+            obs_info = f"Default [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}]"
     else:
         actual_seed = seed if seed is not None else int(np.random.randint(1, 100000))
-        target = sample_random_target(seed=actual_seed)
+        scen = sample_scenario(seed=actual_seed)
+        target = scen['target']
         target_info = f"Casuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}] (Seed: {actual_seed})"
+        if obstacle_override is not None:
+            obstacle = np.asarray(obstacle_override, dtype=np.float64)
+            obs_info = f"Manuale [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}]"
+        else:
+            obstacle = scen['obstacle']
+            obs_info = f"Nel cono [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}] (Apertura cono: {scen['delta_theta_deg']:+.1f}°)"
 
     start_pos = np.array([0.0, 0.0, -1.0])
     initial_dist = float(np.linalg.norm(target - start_pos))
 
     try:
         print("=" * 65)
-        print("   VALUTAZIONE MODELLO — NAVIGAZIONE TARGET IN ACQUA LIBERA")
+        print("   VALUTAZIONE MODELLO — NAVIGAZIONE & EVITAMENTO OSTACOLO")
         print("=" * 65)
-        print(f"Start:  [{start_pos[0]:.2f}, {start_pos[1]:.2f}, {start_pos[2]:.2f}]")
-        print(f"Target: {target_info}")
-        print(f"Distanza Iniziale: {initial_dist:.2f} metri\n")
+        print(f"Start:    [{start_pos[0]:.2f}, {start_pos[1]:.2f}, {start_pos[2]:.2f}]")
+        print(f"Target:   {target_info}")
+        print(f"Ostacolo: {obs_info}")
+        print(f"Distanza Iniziale Target: {initial_dist:.2f} metri\n")
 
         res = runner.run_episode(
             weights=weights,
             target_pos=target,
+            obstacle_pos=obstacle,
             max_duration=duration,
             verbose=True,
         )
@@ -96,10 +112,11 @@ def evaluate(
             traj = res['trajectory']
             cmds = res['commands']
             target_cols = np.tile(target, (len(traj), 1))
-            # Header: time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z
-            combined = np.hstack([traj, cmds, target_cols])
+            obs_cols = np.tile(obstacle, (len(traj), 1))
+            # Header: time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs_x,obs_y,obs_z
+            combined = np.hstack([traj, cmds, target_cols, obs_cols])
             csv_path = "eval_trajectory.csv"
-            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z"
+            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs_x,obs_y,obs_z"
             np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
             print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
             print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py")
@@ -120,6 +137,7 @@ def main():
     parser.add_argument("--duration", type=float, default=15.0, help="Durata massima del rollout (secondi)")
     parser.add_argument("--seed", type=int, default=None, help="Seed casuale per la posizione del target")
     parser.add_argument("--target", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Target manuale X Y Z")
+    parser.add_argument("--obstacle", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Ostacolo manuale X Y Z")
     args = parser.parse_args()
 
     evaluate(
@@ -127,6 +145,7 @@ def main():
         duration=args.duration,
         seed=args.seed,
         target_override=args.target,
+        obstacle_override=args.obstacle,
     )
 
 
