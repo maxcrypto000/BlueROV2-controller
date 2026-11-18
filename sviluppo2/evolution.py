@@ -127,13 +127,24 @@ class EvolutionStrategy:
         })
 
     def load_checkpoint(self, path: str):
-        data = np.load(path, allow_pickle=True).item()
-        self.theta = data['theta'].copy()
-        self.best_theta = data['best_theta'].copy()
-        self.best_fitness = float(data.get('best_fitness', -np.inf))
-        self.generation = int(data.get('generation', 0))
-        self.alpha = float(data.get('alpha', self.alpha))
-        self.sigma = float(data.get('sigma', self.sigma))
+        raw = np.load(path, allow_pickle=True)
+        if raw.ndim == 0 and isinstance(raw.item(), dict):
+            data = raw.item()
+            self.theta = data['theta'].copy()
+            self.best_theta = data.get('best_theta', self.theta).copy()
+            self.best_fitness = float(data.get('best_fitness', -np.inf))
+            self.generation = int(data.get('generation', 0))
+            self.alpha = float(data.get('alpha', self.alpha))
+            self.sigma = float(data.get('sigma', self.sigma))
+        else:
+            # Raw weights array (e.g. best_model.npy)
+            weights = raw.astype(np.float64)
+            if weights.shape[0] != self.param_count:
+                raise ValueError(f"Weight count mismatch in {path}: expected {self.param_count}, got {weights.shape[0]}")
+            self.theta = weights.copy()
+            self.best_theta = weights.copy()
+            self.best_fitness = -np.inf
+            self.generation = 0
 
 
 def train_es(

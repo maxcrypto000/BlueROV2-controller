@@ -65,3 +65,4 @@ def sample_epoch_targets(
     rng = np.random.RandomState(epoch_seed)
 
     return [sample_random_target(rng=rng, min_dist=min_dist, max_dist=max_dist) for _ in range(num_samples)]
+

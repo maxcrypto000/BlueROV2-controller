@@ -140,7 +140,7 @@ class EpisodeRunner(SensorNode):
         target_bonus = 150.0 if reached_target else 0.0
 
         # Time bonus for quick arrival
-        time_bonus = 50.0 * (1.0 - steps_taken / max_steps) if reached_target else 0.0
+        time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if reached_target else 0.0
 
         # Energy regularization
         energy_penalty = -0.005 * total_energy
