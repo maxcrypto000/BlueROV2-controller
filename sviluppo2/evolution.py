@@ -11,6 +11,7 @@ import sys
 import time
 from typing import Dict, List, Optional, Tuple
 import numpy as np
+from sviluppo2.environment import sample_epoch_targets
 
 
 class EvolutionStrategy:
@@ -142,6 +143,8 @@ def train_es(
     alpha: float = 0.02,
     sigma: float = 0.10,
     duration: float = 15.0,
+    mc_samples: int = 3,
+    base_seed: int = 42,
     csv_log_path: str = 'training_log.csv',
     best_model_path: str = 'best_model.npy',
     checkpoint_load_path: str = '',
@@ -166,12 +169,13 @@ def train_es(
         print(f"  * Resuming Training:   Epoch {start_epoch} -> {num_epochs}")
 
     print("\n" + "=" * 70)
-    print("      TARGET-ONLY EVOLUTION STRATEGY (ES) PIPELINE")
+    print("   TARGET-ONLY MONTE CARLO EVOLUTION STRATEGY (ES) PIPELINE")
     print("=" * 70)
     print(f"  * Genome Parameters:  {param_count:,} weights & biases")
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
+    print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
     print(f"  * Total Epochs:       {num_epochs}")
-    print(f"  * Target Coordinate:  [{runner.target_world[0]:.2f}, {runner.target_world[1]:.2f}, {runner.target_world[2]:.2f}]")
+    print(f"  * Target Range:       R in [2.0m, 4.5m], Z in [-2.8m, -0.3m]")
     print(f"  * Telemetry Log:      {csv_log_path}")
     print(f"  * Best Model Path:    {best_model_path}")
     print("=" * 70 + "\n")
@@ -189,17 +193,32 @@ def train_es(
     for epoch in range(start_epoch, num_epochs + 1):
         epoch_t0 = time.time()
 
+        # Sample M deterministic targets for this epoch (Common Random Numbers across candidates)
+        epoch_targets = sample_epoch_targets(
+            epoch=epoch,
+            num_samples=mc_samples,
+            base_seed=base_seed,
+            min_dist=2.0,
+            max_dist=4.5,
+        )
+
         # Sample population
         candidates, epsilons = es.ask()
         fitnesses = np.zeros(len(candidates), dtype=np.float64)
 
         for p, candidate_theta in enumerate(candidates):
-            res = runner.run_episode(
-                weights=candidate_theta,
-                max_duration=duration,
-                verbose=False,
-            )
-            fitnesses[p] = res['total_fitness']
+            candidate_fits = []
+            for target_m in epoch_targets:
+                res = runner.run_episode(
+                    weights=candidate_theta,
+                    target_pos=target_m,
+                    max_duration=duration,
+                    verbose=False,
+                )
+                candidate_fits.append(res['total_fitness'])
+
+            # Arithmetic mean over M Monte Carlo scenarios
+            fitnesses[p] = float(np.mean(candidate_fits))
 
         # Natural gradient update
         stats = es.tell(fitnesses, epsilons)
@@ -243,6 +262,8 @@ def main():
     parser = argparse.ArgumentParser(description="Target-Only Evolution Strategy for BlueROV2")
     parser.add_argument("--epochs", type=int, default=30, help="Number of training epochs")
     parser.add_argument("--pop-size", type=int, default=20, help="Population size per generation")
+    parser.add_argument("--mc-samples", type=int, default=3, help="Number of Monte Carlo target scenarios per candidate (default 3)")
+    parser.add_argument("--seed", type=int, default=42, help="Base random seed for Monte Carlo generation (default 42)")
     parser.add_argument("--alpha", type=float, default=0.02, help="Learning rate (default 0.02)")
     parser.add_argument("--sigma", type=float, default=0.10, help="Exploration noise scale (default 0.10)")
     parser.add_argument("--duration", type=float, default=15.0, help="Max rollout duration per episode in seconds")
@@ -265,6 +286,8 @@ def main():
             alpha=args.alpha,
             sigma=args.sigma,
             duration=args.duration,
+            mc_samples=args.mc_samples,
+            base_seed=args.seed,
             csv_log_path=args.csv,
             best_model_path=args.output,
             checkpoint_load_path=args.checkpoint,

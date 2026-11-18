@@ -6,13 +6,21 @@ Loads 'best_model.npy' and executes a closed-loop rollout towards target [3.5, 1
 
 import argparse
 import os
+import subprocess
 import sys
+from typing import Optional
 import numpy as np
 import rclpy
+from sviluppo2.environment import sample_random_target
 from sviluppo2.episode_runner import EpisodeRunner
 
 
-def evaluate(model_path: str = "best_model.npy", duration: float = 15.0):
+def evaluate(
+    model_path: str = "best_model.npy",
+    duration: float = 15.0,
+    seed: Optional[int] = None,
+    target_override: Optional[np.ndarray] = None,
+):
     if not os.path.exists(model_path):
         if os.path.exists("/tmp/es_checkpoint_latest.npy"):
             print(f"[INFO] '{model_path}' non trovato nella directory corrente, uso fallback: /tmp/es_checkpoint_latest.npy")
@@ -42,16 +50,29 @@ def evaluate(model_path: str = "best_model.npy", duration: float = 15.0):
         rclpy.shutdown()
         sys.exit(1)
 
+    # Determina coordinate del target: manuale o casuale sferico con seed
+    if target_override is not None:
+        target = np.asarray(target_override, dtype=np.float64)
+        target_info = f"Manuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}]"
+    else:
+        actual_seed = seed if seed is not None else int(np.random.randint(1, 100000))
+        target = sample_random_target(seed=actual_seed)
+        target_info = f"Casuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}] (Seed: {actual_seed})"
+
+    start_pos = np.array([0.0, 0.0, -1.0])
+    initial_dist = float(np.linalg.norm(target - start_pos))
+
     try:
         print("=" * 65)
-        print("   VALUTAZIONE MODELLO â€” NAVIGAZIONE TARGET IN ACQUA LIBERA")
+        print("   VALUTAZIONE MODELLO — NAVIGAZIONE TARGET IN ACQUA LIBERA")
         print("=" * 65)
-        print(f"Start:  [0.00, 0.00, -1.00]")
-        print(f"Target: [{runner.target_world[0]:.2f}, {runner.target_world[1]:.2f}, {runner.target_world[2]:.2f}]")
-        print(f"Distanza Iniziale: {np.linalg.norm(runner.target_world - np.array([0.0, 0.0, -1.0])):.2f} metri\n")
+        print(f"Start:  [{start_pos[0]:.2f}, {start_pos[1]:.2f}, {start_pos[2]:.2f}]")
+        print(f"Target: {target_info}")
+        print(f"Distanza Iniziale: {initial_dist:.2f} metri\n")
 
         res = runner.run_episode(
             weights=weights,
+            target_pos=target,
             max_duration=duration,
             verbose=True,
         )
@@ -73,13 +94,17 @@ def evaluate(model_path: str = "best_model.npy", duration: float = 15.0):
         if 'trajectory' in res and len(res['trajectory']) > 0:
             traj = res['trajectory']
             cmds = res['commands']
-            # Header: time,x,y,z,dist,surge,sway,heave,yaw
-            combined = np.hstack([traj, cmds])
+            target_cols = np.tile(target, (len(traj), 1))
+            # Header: time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z
+            combined = np.hstack([traj, cmds, target_cols])
             csv_path = "eval_trajectory.csv"
-            header = "time,x,y,z,dist,surge,sway,heave,yaw"
+            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z"
             np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
             print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
-            print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py\n")
+            print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py")
+            if os.path.exists("make_html.py"):
+                subprocess.run([sys.executable, "make_html.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                print(f"[SIMULATORE] File 3D aggiornato: bluerov2_3d_viewer.html (apribile in browser)\n")
 
     finally:
         runner.motion.stop()
@@ -89,12 +114,19 @@ def evaluate(model_path: str = "best_model.npy", duration: float = 15.0):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Valuta la policy del BlueROV2 in Gazebo 3D")
+    parser = argparse.ArgumentParser(description="Valuta la policy del BlueROV2 su target fisso o casuale")
     parser.add_argument("--model", type=str, default="best_model.npy", help="Percorso del file best_model.npy")
     parser.add_argument("--duration", type=float, default=15.0, help="Durata massima del rollout (secondi)")
+    parser.add_argument("--seed", type=int, default=None, help="Seed casuale per la posizione del target")
+    parser.add_argument("--target", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Target manuale X Y Z")
     args = parser.parse_args()
 
-    evaluate(model_path=args.model, duration=args.duration)
+    evaluate(
+        model_path=args.model,
+        duration=args.duration,
+        seed=args.seed,
+        target_override=args.target,
+    )
 
 
 if __name__ == '__main__':

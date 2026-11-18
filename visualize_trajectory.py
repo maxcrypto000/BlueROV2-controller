@@ -39,7 +39,11 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     heave_pts = data[:, 7]
     yaw_pts = data[:, 8]
 
-    target = np.array([3.5, 1.5, -1.5])
+    # Read target from CSV if available (Monte Carlo multi-target support)
+    if data.shape[1] >= 12:
+        target = np.array([data[0, 9], data[0, 10], data[0, 11]])
+    else:
+        target = np.array([3.5, 1.5, -1.5])
     start = np.array([0.0, 0.0, -1.0])
     threshold = 0.40
 

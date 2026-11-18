@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <title>BlueROV2 - Simulatore Volo 3D</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #05101a; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #fff; }
+        #canvas3d { width: 100vw; height: 100vh; display: block; }
+        #hud {
+            position: absolute; top: 15px; left: 15px; background: rgba(10, 25, 40, 0.85);
+            padding: 15px 20px; border-radius: 8px; border: 1px solid #1e5782;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5); pointer-events: none; min-width: 260px;
+        }
+        #hud h2 { margin: 0 0 10px 0; font-size: 16px; color: #00d2ff; text-transform: uppercase; letter-spacing: 1px; }
+        .hud-row { display: flex; justify-content: space-between; margin: 4px 0; font-size: 13px; font-family: monospace; }
+        .hud-val { font-weight: bold; color: #e0f0ff; }
+        #controls {
+            position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+            background: rgba(10, 25, 40, 0.9); padding: 12px 25px; border-radius: 30px;
+            border: 1px solid #1e5782; display: flex; align-items: center; gap: 15px; box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+        }
+        button {
+            background: #0088cc; border: none; color: white; padding: 8px 16px;
+            border-radius: 20px; font-weight: bold; cursor: pointer; transition: 0.2s;
+        }
+        button:hover { background: #00aaff; }
+        input[type=range] { width: 220px; accent-color: #00d2ff; cursor: pointer; }
+        #help {
+            position: absolute; top: 15px; right: 15px; background: rgba(10, 25, 40, 0.7);
+            padding: 10px 15px; border-radius: 6px; font-size: 12px; color: #a0c0d8;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+    <div id="hud">
+        <h2>BlueROV2 Telemetria</h2>
+        <div class="hud-row"><span>Tempo simulato:</span><span id="val-time" class="hud-val">0.0 s</span></div>
+        <div class="hud-row"><span>Posizione [X, Y, Z]:</span><span id="val-pos" class="hud-val">[0.0, 0.0, -1.0]</span></div>
+        <div class="hud-row"><span>Distanza Target:</span><span id="val-dist" class="hud-val" style="color:#00ff88">3.84 m</span></div>
+        <hr style="border: 0; border-top: 1px solid #1e5782; margin: 8px 0;">
+        <div class="hud-row"><span>Surge (avanti):</span><span id="val-surge" class="hud-val">+0.00</span></div>
+        <div class="hud-row"><span>Sway (laterale):</span><span id="val-sway" class="hud-val">+0.00</span></div>
+        <div class="hud-row"><span>Heave (profondità):</span><span id="val-heave" class="hud-val">+0.00</span></div>
+        <div class="hud-row"><span>Yaw (rotazione):</span><span id="val-yaw" class="hud-val">+0.00</span></div>
+    </div>
+
+    <div id="help">
+        Mouse Sinistro: Ruota 3D | Destro: Sposta vista | Rotella: Zoom
+    </div>
+
+    <div id="controls">
+        <button id="btn-play">Pausa</button>
+        <button id="btn-reset">Ricomincia</button>
+        <input type="range" id="timeline" min="0" max="98" value="0">
+    </div>
+
+    <canvas id="canvas3d"></canvas>
+
+    <script>
+        const trajectoryData = [{"time":0.0,"x":0.0,"y":0.0,"z":-1.0,"dist":3.8406,"surge":0.9456,"sway":0.3363,"heave":-0.4197,"yaw":-0.4678},{"time":0.1,"x":0.0,"y":0.0,"z":-1.0,"dist":3.8406,"surge":0.9456,"sway":0.3363,"heave":-0.4197,"yaw":-0.4678},{"time":0.2,"x":0.0162,"y":0.0047,"z":-0.982,"dist":3.8264,"surge":0.8905,"sway":0.508,"heave":-0.3257,"yaw":-0.4111},{"time":0.3,"x":0.0435,"y":0.0133,"z":-0.9785,"dist":3.7986,"surge":0.8696,"sway":0.5806,"heave":-0.2598,"yaw":-0.4539},{"time":0.4,"x":0.0808,"y":0.0272,"z":-0.9774,"dist":3.7594,"surge":0.8437,"sway":0.6474,"heave":-0.2051,"yaw":-0.4855},{"time":0.5,"x":0.1027,"y":0.036,"z":-0.9773,"dist":3.7361,"surge":0.8288,"sway":0.678,"heave":-0.1827,"yaw":-0.498},{"time":0.6,"x":0.1516,"y":0.0566,"z":-0.9777,"dist":3.6835,"surge":0.7939,"sway":0.7327,"heave":-0.1475,"yaw":-0.5188},{"time":0.7,"x":0.2065,"y":0.0802,"z":-0.9785,"dist":3.6242,"surge":0.751,"sway":0.778,"heave":-0.1242,"yaw":-0.5339},{"time":0.8,"x":0.2358,"y":0.0928,"z":-0.9789,"dist":3.5926,"surge":0.7258,"sway":0.7976,"heave":-0.1167,"yaw":-0.5394},{"time":0.9,"x":0.2972,"y":0.1185,"z":-0.9795,"dist":3.5266,"surge":0.6668,"sway":0.8312,"heave":-0.1091,"yaw":-0.5467},{"time":1.0,"x":0.3618,"y":0.1441,"z":-0.9797,"dist":3.458,"surge":0.5936,"sway":0.8586,"heave":-0.1092,"yaw":-0.5492},{"time":1.1,"x":0.3948,"y":0.1566,"z":-0.9796,"dist":3.4232,"surge":0.5509,"sway":0.8704,"heave":-0.1119,"yaw":-0.5488},{"time":1.2,"x":0.4616,"y":0.1803,"z":-0.9792,"dist":3.3533,"surge":0.4517,"sway":0.8911,"heave":-0.1215,"yaw":-0.5447},{"time":1.3,"x":0.5286,"y":0.2021,"z":-0.9783,"dist":3.2842,"surge":0.3325,"sway":0.9084,"heave":-0.1352,"yaw":-0.5367},{"time":1.4,"x":0.5617,"y":0.2123,"z":-0.9778,"dist":3.2503,"surge":0.2661,"sway":0.9159,"heave":-0.1435,"yaw":-0.5313},{"time":1.5,"x":0.6266,"y":0.2314,"z":-0.9766,"dist":3.1843,"surge":0.1221,"sway":0.9292,"heave":-0.1625,"yaw":-0.518},{"time":1.6,"x":0.6888,"y":0.2491,"z":-0.9755,"dist":3.1213,"surge":-0.0317,"sway":0.9403,"heave":-0.1833,"yaw":-0.5021},{"time":1.7,"x":0.7185,"y":0.2579,"z":-0.9752,"dist":3.0911,"surge":-0.1086,"sway":0.9451,"heave":-0.1947,"yaw":-0.4935},{"time":1.8,"x":0.7748,"y":0.2756,"z":-0.9748,"dist":3.0335,"surge":-0.2561,"sway":0.9533,"heave":-0.2189,"yaw":-0.4757},{"time":1.9,"x":0.8268,"y":0.2944,"z":-0.9752,"dist":2.9791,"surge":-0.3897,"sway":0.9598,"heave":-0.244,"yaw":-0.4581},{"time":2.0,"x":0.851,"y":0.3048,"z":-0.9758,"dist":2.953,"surge":-0.4489,"sway":0.9626,"heave":-0.257,"yaw":-0.4499},{"time":2.1,"x":0.8966,"y":0.3279,"z":-0.978,"dist":2.9024,"surge":-0.5512,"sway":0.967,"heave":-0.2842,"yaw":-0.4354},{"time":2.2,"x":0.9387,"y":0.3549,"z":-0.9817,"dist":2.8531,"surge":-0.6334,"sway":0.9702,"heave":-0.3114,"yaw":-0.4245},{"time":2.3,"x":0.9588,"y":0.3702,"z":-0.9841,"dist":2.8285,"surge":-0.6674,"sway":0.9714,"heave":-0.3252,"yaw":-0.4207},{"time":2.4,"x":0.9978,"y":0.4045,"z":-0.9903,"dist":2.7787,"surge":-0.7235,"sway":0.9731,"heave":-0.3528,"yaw":-0.4167},{"time":2.5,"x":1.0366,"y":0.4433,"z":-0.9983,"dist":2.727,"surge":-0.7669,"sway":0.974,"heave":-0.3794,"yaw":-0.4181},{"time":2.6,"x":1.0564,"y":0.4644,"z":-1.003,"dist":2.7001,"surge":-0.7846,"sway":0.9741,"heave":-0.3921,"yaw":-0.4209},{"time":2.7,"x":1.0978,"y":0.5092,"z":-1.014,"dist":2.6436,"surge":-0.8137,"sway":0.9739,"heave":-0.4166,"yaw":-0.4307},{"time":2.8,"x":1.1426,"y":0.5563,"z":-1.0268,"dist":2.583,"surge":-0.8358,"sway":0.9729,"heave":-0.4395,"yaw":-0.4461},{"time":2.9,"x":1.1666,"y":0.5804,"z":-1.034,"dist":2.551,"surge":-0.8447,"sway":0.9721,"heave":-0.4505,"yaw":-0.456},{"time":3.0,"x":1.2184,"y":0.6286,"z":-1.0499,"dist":2.4834,"surge":-0.8587,"sway":0.9698,"heave":-0.4723,"yaw":-0.4796},{"time":3.1,"x":1.2464,"y":0.6522,"z":-1.0585,"dist":2.448,"surge":-0.864,"sway":0.9682,"heave":-0.4832,"yaw":-0.4933},{"time":3.2,"x":1.3065,"y":0.6974,"z":-1.0772,"dist":2.3737,"surge":-0.8715,"sway":0.9641,"heave":-0.5057,"yaw":-0.524},{"time":3.3,"x":1.3722,"y":0.7387,"z":-1.0979,"dist":2.2954,"surge":-0.8754,"sway":0.9569,"heave":-0.5358,"yaw":-0.5549},{"time":3.4,"x":1.4433,"y":0.7743,"z":-1.1206,"dist":2.2137,"surge":-0.8752,"sway":0.9457,"heave":-0.5723,"yaw":-0.589},{"time":3.5,"x":1.4806,"y":0.7894,"z":-1.1327,"dist":2.172,"surge":-0.8732,"sway":0.9382,"heave":-0.5922,"yaw":-0.6076},{"time":3.6,"x":1.5583,"y":0.8136,"z":-1.1588,"dist":2.0876,"surge":-0.8645,"sway":0.918,"heave":-0.6347,"yaw":-0.6475},{"time":3.7,"x":1.6388,"y":0.8284,"z":-1.1876,"dist":2.0032,"surge":-0.8468,"sway":0.8881,"heave":-0.6789,"yaw":-0.6902},{"time":3.8,"x":1.6796,"y":0.832,"z":-1.2031,"dist":1.9617,"surge":-0.8328,"sway":0.8682,"heave":-0.701,"yaw":-0.7121},{"time":3.9,"x":1.7611,"y":0.831,"z":-1.2363,"dist":1.8818,"surge":-0.7877,"sway":0.8155,"heave":-0.7432,"yaw":-0.7565},{"time":4.0,"x":1.8405,"y":0.8187,"z":-1.2723,"dist":1.8083,"surge":-0.7025,"sway":0.743,"heave":-0.7799,"yaw":-0.8005},{"time":4.1,"x":1.8785,"y":0.8085,"z":-1.2915,"dist":1.7751,"surge":-0.6341,"sway":0.6989,"heave":-0.7951,"yaw":-0.8219},{"time":4.2,"x":1.9493,"y":0.7801,"z":-1.3319,"dist":1.7179,"surge":-0.4148,"sway":0.5986,"heave":-0.8182,"yaw":-0.8618},{"time":4.3,"x":2.0098,"y":0.7428,"z":-1.3748,"dist":1.6762,"surge":-0.0665,"sway":0.4933,"heave":-0.8297,"yaw":-0.8947},{"time":4.4,"x":2.0345,"y":0.722,"z":-1.3971,"dist":1.6624,"surge":0.1321,"sway":0.4458,"heave":-0.8299,"yaw":-0.9078},{"time":4.5,"x":2.0705,"y":0.679,"z":-1.4426,"dist":1.6495,"surge":0.4772,"sway":0.3762,"heave":-0.8176,"yaw":-0.9265},{"time":4.6,"x":2.0873,"y":0.6391,"z":-1.4888,"dist":1.6544,"surge":0.6903,"sway":0.3526,"heave":-0.7868,"yaw":-0.9365},{"time":4.7,"x":2.0884,"y":0.6224,"z":-1.5117,"dist":1.6622,"surge":0.754,"sway":0.3602,"heave":-0.7636,"yaw":-0.939},{"time":4.8,"x":2.0782,"y":0.5986,"z":-1.557,"dist":1.6844,"surge":0.83,"sway":0.4105,"heave":-0.6999,"yaw":-0.9404},{"time":4.9,"x":2.0554,"y":0.59,"z":-1.6006,"dist":1.7103,"surge":0.8685,"sway":0.4972,"heave":-0.6117,"yaw":-0.9385},{"time":5.0,"x":2.0408,"y":0.5921,"z":-1.6215,"dist":1.7229,"surge":0.8799,"sway":0.5495,"heave":-0.5574,"yaw":-0.9368},{"time":5.1,"x":2.0086,"y":0.6098,"z":-1.6609,"dist":1.7443,"surge":0.8934,"sway":0.6587,"heave":-0.4276,"yaw":-0.9321},{"time":5.2,"x":1.9772,"y":0.6448,"z":-1.6969,"dist":1.7575,"surge":0.8987,"sway":0.7562,"heave":-0.2766,"yaw":-0.9263},{"time":5.3,"x":1.9633,"y":0.6684,"z":-1.7131,"dist":1.7602,"surge":0.8992,"sway":0.7967,"heave":-0.1984,"yaw":-0.9231},{"time":5.4,"x":1.9427,"y":0.7257,"z":-1.7421,"dist":1.7559,"surge":0.8966,"sway":0.859,"heave":-0.0506,"yaw":-0.9161},{"time":5.5,"x":1.9351,"y":0.7934,"z":-1.7659,"dist":1.7375,"surge":0.889,"sway":0.8998,"heave":0.0703,"yaw":-0.9085},{"time":5.6,"x":1.9372,"y":0.8296,"z":-1.7758,"dist":1.7227,"surge":0.8831,"sway":0.9144,"heave":0.1176,"yaw":-0.9044},{"time":5.7,"x":1.9546,"y":0.9034,"z":-1.7915,"dist":1.682,"surge":0.8652,"sway":0.9355,"heave":0.1849,"yaw":-0.8952},{"time":5.8,"x":1.9896,"y":0.9744,"z":-1.8023,"dist":1.6275,"surge":0.8348,"sway":0.9498,"heave":0.2184,"yaw":-0.8844},{"time":5.9,"x":2.0134,"y":1.0072,"z":-1.8059,"dist":1.5957,"surge":0.8123,"sway":0.9553,"heave":0.2236,"yaw":-0.8781},{"time":6.0,"x":2.0719,"y":1.0645,"z":-1.81,"dist":1.5248,"surge":0.7423,"sway":0.9642,"heave":0.2131,"yaw":-0.8629},{"time":6.1,"x":2.0719,"y":1.0645,"z":-1.81,"dist":1.5248,"surge":0.7423,"sway":0.9642,"heave":0.2131,"yaw":-0.8629},{"time":6.2,"x":2.1801,"y":1.1239,"z":-1.8093,"dist":1.4068,"surge":0.5139,"sway":0.9744,"heave":0.1561,"yaw":-0.8292},{"time":6.3,"x":2.2593,"y":1.1433,"z":-1.805,"dist":1.3265,"surge":0.214,"sway":0.9798,"heave":0.1036,"yaw":-0.7945},{"time":6.4,"x":2.3367,"y":1.1489,"z":-1.7984,"dist":1.2512,"surge":-0.1839,"sway":0.9841,"heave":0.0511,"yaw":-0.7481},{"time":6.5,"x":2.3728,"y":1.1484,"z":-1.7945,"dist":1.217,"surge":-0.3722,"sway":0.9857,"heave":0.0262,"yaw":-0.7223},{"time":6.6,"x":2.4388,"y":1.1441,"z":-1.7855,"dist":1.1551,"surge":-0.6473,"sway":0.9878,"heave":-0.0225,"yaw":-0.6733},{"time":6.7,"x":2.4973,"y":1.1398,"z":-1.7753,"dist":1.1004,"surge":-0.7895,"sway":0.9883,"heave":-0.0758,"yaw":-0.6413},{"time":6.8,"x":2.5246,"y":1.139,"z":-1.77,"dist":1.0746,"surge":-0.8276,"sway":0.9878,"heave":-0.1066,"yaw":-0.6354},{"time":6.9,"x":2.5776,"y":1.1405,"z":-1.7592,"dist":1.0234,"surge":-0.8676,"sway":0.9852,"heave":-0.1795,"yaw":-0.6444},{"time":7.0,"x":2.6317,"y":1.1452,"z":-1.749,"dist":0.9705,"surge":-0.8794,"sway":0.9793,"heave":-0.268,"yaw":-0.675},{"time":7.1,"x":2.66,"y":1.148,"z":-1.7445,"dist":0.943,"surge":-0.878,"sway":0.9744,"heave":-0.3177,"yaw":-0.6957},{"time":7.2,"x":2.7202,"y":1.1522,"z":-1.7373,"dist":0.8862,"surge":-0.8599,"sway":0.9581,"heave":-0.4255,"yaw":-0.743},{"time":7.3,"x":2.7851,"y":1.1515,"z":-1.7333,"dist":0.8289,"surge":-0.8101,"sway":0.9274,"heave":-0.5345,"yaw":-0.7933},{"time":7.4,"x":2.8187,"y":1.1482,"z":-1.733,"dist":0.8014,"surge":-0.7626,"sway":0.9039,"heave":-0.584,"yaw":-0.8184},{"time":7.5,"x":2.8866,"y":1.134,"z":-1.7365,"dist":0.7524,"surge":-0.5709,"sway":0.8362,"heave":-0.6629,"yaw":-0.8664},{"time":7.6,"x":2.9515,"y":1.1083,"z":-1.746,"dist":0.7175,"surge":-0.1487,"sway":0.7453,"heave":-0.7051,"yaw":-0.9066},{"time":7.7,"x":2.98,"y":1.0913,"z":-1.7532,"dist":0.7082,"surge":0.133,"sway":0.6997,"heave":-0.7096,"yaw":-0.922},{"time":7.8,"x":3.0246,"y":1.0508,"z":-1.7722,"dist":0.7084,"surge":0.5908,"sway":0.6355,"heave":-0.6844,"yaw":-0.942},{"time":7.9,"x":3.0475,"y":1.0074,"z":-1.7964,"dist":0.7316,"surge":0.7966,"sway":0.628,"heave":-0.6182,"yaw":-0.9507},{"time":8.0,"x":3.0496,"y":0.9873,"z":-1.8099,"dist":0.7495,"surge":0.8428,"sway":0.644,"heave":-0.5725,"yaw":-0.9524},{"time":8.1,"x":3.0374,"y":0.9547,"z":-1.8388,"dist":0.7913,"surge":0.8879,"sway":0.6998,"heave":-0.4603,"yaw":-0.9529},{"time":8.2,"x":3.0074,"y":0.9371,"z":-1.8685,"dist":0.8339,"surge":0.9058,"sway":0.7659,"heave":-0.3276,"yaw":-0.9511},{"time":8.3,"x":2.9876,"y":0.9351,"z":-1.8829,"dist":0.8534,"surge":0.9101,"sway":0.7974,"heave":-0.2561,"yaw":-0.9497},{"time":8.4,"x":2.9431,"y":0.9463,"z":-1.9097,"dist":0.8857,"surge":0.9136,"sway":0.8515,"heave":-0.1103,"yaw":-0.9462},{"time":8.5,"x":2.8983,"y":0.978,"z":-1.9326,"dist":0.9065,"surge":0.9129,"sway":0.8913,"heave":0.026,"yaw":-0.9421},{"time":8.6,"x":2.8781,"y":1.001,"z":-1.9421,"dist":0.9118,"surge":0.9116,"sway":0.9063,"heave":0.0864,"yaw":-0.9398},{"time":8.7,"x":2.846,"y":1.0591,"z":-1.9569,"dist":0.9115,"surge":0.907,"sway":0.9288,"heave":0.1878,"yaw":-0.9349},{"time":8.8,"x":2.8296,"y":1.1294,"z":-1.9656,"dist":0.8964,"surge":0.8996,"sway":0.9439,"heave":0.2621,"yaw":-0.9294},{"time":8.9,"x":2.8283,"y":1.1672,"z":-1.9675,"dist":0.8835,"surge":0.8946,"sway":0.9495,"heave":0.2898,"yaw":-0.9264},{"time":9.0,"x":2.8409,"y":1.2444,"z":-1.9669,"dist":0.8472,"surge":0.8813,"sway":0.9582,"heave":0.3284,"yaw":-0.9199},{"time":9.1,"x":2.8736,"y":1.3183,"z":-1.9606,"dist":0.7985,"surge":0.8615,"sway":0.9645,"heave":0.3475,"yaw":-0.9125},{"time":9.2,"x":2.8969,"y":1.3521,"z":-1.9554,"dist":0.77,"surge":0.848,"sway":0.967,"heave":0.3505,"yaw":-0.9084},{"time":9.3,"x":2.956,"y":1.4105,"z":-1.9415,"dist":0.7063,"surge":0.8101,"sway":0.9713,"heave":0.3452,"yaw":-0.8992},{"time":9.4,"x":2.9907,"y":1.4339,"z":-1.9329,"dist":0.6717,"surge":0.7831,"sway":0.9731,"heave":0.3374,"yaw":-0.894},{"time":9.5,"x":3.0673,"y":1.4677,"z":-1.9133,"dist":0.5992,"surge":0.7031,"sway":0.9763,"heave":0.3124,"yaw":-0.8824},{"time":9.6,"x":3.1495,"y":1.4827,"z":-1.891,"dist":0.5253,"surge":0.568,"sway":0.979,"heave":0.2765,"yaw":-0.8685},{"time":9.7,"x":3.2314,"y":1.4797,"z":-1.8669,"dist":0.4551,"surge":0.3544,"sway":0.981,"heave":0.2308,"yaw":-0.8526},{"time":9.8,"x":3.2705,"y":1.4724,"z":-1.8545,"dist":0.4232,"surge":0.2225,"sway":0.9816,"heave":0.2041,"yaw":-0.8448}];
+        const targetCoord = [3.5, 1.5, -1.5];
+
+        // Scene & Renderer
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x051321);
+        scene.fog = new THREE.FogExp2(0x051321, 0.05);
+
+        const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(-1.5, 3.5, 4.0);
+
+        const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas3d'), antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.target.set(1.7, 0.7, -1.2);
+        controls.update();
+
+        // Lights
+        const ambLight = new THREE.AmbientLight(0x336699, 1.3);
+        scene.add(ambLight);
+        const dirLight = new THREE.DirectionalLight(0xaaddff, 1.5);
+        dirLight.position.set(5, 10, 5);
+        scene.add(dirLight);
+
+        // Water surface plane at Z = 0
+        const waterGeo = new THREE.PlaneGeometry(30, 30);
+        const waterMat = new THREE.MeshBasicMaterial({ color: 0x0088cc, transparent: true, opacity: 0.15, wireframe: true });
+        const waterPlane = new THREE.Mesh(waterGeo, waterMat);
+        waterPlane.rotation.x = -Math.PI / 2;
+        scene.add(waterPlane);
+
+        // Grid at Z = -4
+        const grid = new THREE.GridHelper(30, 30, 0x114477, 0x082238);
+        grid.position.y = -4;
+        scene.add(grid);
+
+        // Target Sphere
+        const targetGeo = new THREE.SphereGeometry(0.40, 24, 24);
+        const targetMat = new THREE.MeshPhongMaterial({ color: 0xff3333, transparent: true, opacity: 0.55, emissive: 0x440000 });
+        const targetSphere = new THREE.Mesh(targetGeo, targetMat);
+        targetSphere.position.set(targetCoord[0], targetCoord[2], -targetCoord[1]);
+        scene.add(targetSphere);
+
+        const targetWire = new THREE.Mesh(new THREE.SphereGeometry(0.40, 12, 12), new THREE.MeshBasicMaterial({ color: 0xff8888, wireframe: true }));
+        targetWire.position.copy(targetSphere.position);
+        scene.add(targetWire);
+
+        // Start marker
+        const startMarker = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.05, 16), new THREE.MeshBasicMaterial({ color: 0x00ff88 }));
+        startMarker.position.set(0, -1.0, 0);
+        scene.add(startMarker);
+
+        // Trajectory Line
+        const linePoints = trajectoryData.map(p => new THREE.Vector3(p.x, p.z, -p.y));
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
+        const lineMat = new THREE.LineBasicMaterial({ color: 0x00d2ff, linewidth: 3 });
+        const trajLine = new THREE.Line(lineGeo, lineMat);
+        scene.add(trajLine);
+
+        // Robot Model (BlueROV2 stylized)
+        const robot = new THREE.Group();
+        const bodyGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.55, 16);
+        bodyGeo.rotateZ(Math.PI / 2);
+        const bodyMat = new THREE.MeshPhongMaterial({ color: 0x1a3355, specular: 0x4488cc });
+        const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+        robot.add(bodyMesh);
+
+        const domeGeo = new THREE.SphereGeometry(0.18, 16, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+        domeGeo.rotateZ(-Math.PI / 2);
+        const domeMat = new THREE.MeshPhongMaterial({ color: 0x88ccff, transparent: true, opacity: 0.7 });
+        const domeMesh = new THREE.Mesh(domeGeo, domeMat);
+        domeMesh.position.set(0.28, 0, 0);
+        robot.add(domeMesh);
+
+        // Side buoyancy foams
+        const foamMat = new THREE.MeshPhongMaterial({ color: 0x0044aa });
+        const foam1 = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.1, 0.1), foamMat);
+        foam1.position.set(0, 0.12, 0.18);
+        const foam2 = foam1.clone();
+        foam2.position.set(0, 0.12, -0.18);
+        robot.add(foam1); robot.add(foam2);
+
+        scene.add(robot);
+
+        // Animation Loop
+        let currentIndex = 0;
+        let isPlaying = true;
+
+        function updateRobot(idx) {
+            const pt = trajectoryData[idx];
+            robot.position.set(pt.x, pt.z, -pt.y);
+
+            // Orient towards next point
+            if (idx < trajectoryData.length - 1) {
+                const next = trajectoryData[idx + 1];
+                const dir = new THREE.Vector3(next.x - pt.x, next.z - pt.z, -(next.y - pt.y));
+                if (dir.lengthSq() > 1e-6) {
+                    robot.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize());
+                }
+            }
+
+            // HUD
+            document.getElementById('val-time').innerText = pt.time.toFixed(1) + ' s';
+            document.getElementById('val-pos').innerText = `[${pt.x.toFixed(2)}, ${pt.y.toFixed(2)}, ${pt.z.toFixed(2)}]`;
+            document.getElementById('val-dist').innerText = pt.dist.toFixed(2) + ' m';
+            document.getElementById('val-dist').style.color = pt.dist < 0.45 ? '#00ff88' : '#e0f0ff';
+            document.getElementById('val-surge').innerText = (pt.surge >= 0 ? '+' : '') + pt.surge.toFixed(2);
+            document.getElementById('val-sway').innerText = (pt.sway >= 0 ? '+' : '') + pt.sway.toFixed(2);
+            document.getElementById('val-heave').innerText = (pt.heave >= 0 ? '+' : '') + pt.heave.toFixed(2);
+            document.getElementById('val-yaw').innerText = (pt.yaw >= 0 ? '+' : '') + pt.yaw.toFixed(2);
+            document.getElementById('timeline').value = idx;
+        }
+
+        const btnPlay = document.getElementById('btn-play');
+        btnPlay.addEventListener('click', () => {
+            isPlaying = !isPlaying;
+            btnPlay.innerText = isPlaying ? 'Pausa' : 'Play';
+        });
+
+        document.getElementById('btn-reset').addEventListener('click', () => {
+            currentIndex = 0;
+            updateRobot(0);
+            isPlaying = true;
+            btnPlay.innerText = 'Pausa';
+        });
+
+        document.getElementById('timeline').addEventListener('input', (e) => {
+            currentIndex = parseInt(e.target.value);
+            updateRobot(currentIndex);
+        });
+
+        let frameCounter = 0;
+        function animate() {
+            requestAnimationFrame(animate);
+            frameCounter++;
+            if (isPlaying && frameCounter % 3 === 0) {
+                if (currentIndex < trajectoryData.length - 1) {
+                    currentIndex++;
+                    updateRobot(currentIndex);
+                } else {
+                    isPlaying = false;
+                    btnPlay.innerText = 'Rigioca';
+                }
+            }
+            targetWire.rotation.y += 0.01;
+            targetWire.rotation.x += 0.005;
+            renderer.render(scene, camera);
+        }
+
+        updateRobot(0);
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
