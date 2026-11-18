@@ -137,16 +137,16 @@ class EpisodeRunner(SensorNode):
         if accumulated_progress is not None:
             progress_reward = accumulated_progress
         else:
-            progress_reward = 50.0 * (initial_dist - final_dist)
+            progress_reward = 150.0 * (initial_dist - final_dist)
 
         # Target reach bonus (only awarded if reached safely without collision)
-        target_bonus = 150.0 if (reached_target and not collision) else 0.0
+        target_bonus = 1000.0 if (reached_target and not collision) else 0.0
 
         # Time bonus for quick arrival
         time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if (reached_target and not collision) else 0.0
 
         # Collision penalty
-        collision_penalty = -300.0 if collision else 0.0
+        collision_penalty = -500.0 if collision else 0.0
 
         # Energy regularization
         energy_penalty = -0.005 * total_energy
@@ -240,9 +240,9 @@ class EpisodeRunner(SensorNode):
 
             curr_dist = float(np.linalg.norm(self.target_world - self.pos_world))
 
-            # Step-by-step progress tracking: 50 * (prev_dist - curr_dist)
+            # Step-by-step progress tracking: 150 * (prev_dist - curr_dist)
             step_progress = prev_dist - curr_dist
-            accumulated_progress += 50.0 * step_progress
+            accumulated_progress += 150.0 * step_progress
             prev_dist = curr_dist
             if curr_dist < min_dist:
                 min_dist = curr_dist
