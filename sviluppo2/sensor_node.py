@@ -66,7 +66,7 @@ class SensorNode(Node):
         self.target_ref_range = 5.0
 
         # Buffers and state
-        self.sonar_normalized = np.ones(self.target_sonar_rays, dtype=np.float32)
+        self.sonar_normalized = np.zeros(self.target_sonar_rays, dtype=np.float32)
         self.frame_buffer = deque(maxlen=self.window_size)
         self.collision_detected = False
 
@@ -101,21 +101,25 @@ class SensorNode(Node):
         collision = False
         for r in raw_ranges:
             if math.isnan(r) or math.isinf(r) or r >= range_max:
-                cleaned.append(1.0)
-            elif r < range_min:
+                # Open water / no obstacle in range -> 0.0 proximity
                 cleaned.append(0.0)
+            elif r < range_min:
+                # Blind zone / immediate obstacle contact -> 1.0 maximum proximity
+                cleaned.append(1.0)
                 collision = True
             else:
-                cleaned.append(r / range_max)
+                # Proximity in (0.0, 1.0]: 1.0 is touching, 0.0 is at range_max
+                proximity = 1.0 - (r / range_max)
+                cleaned.append(proximity)
                 if r < self.collision_threshold:
                     collision = True
 
         cleaned_arr = np.array(cleaned, dtype=np.float32)
 
-        # Min-pooling down to exactly 45 rays
+        # Max-pooling down to 45 rays: the closest obstacle in each bin has the MAXIMUM proximity
         if num_raw >= self.target_sonar_rays:
             bin_size = num_raw // self.target_sonar_rays
-            pooled = [np.min(cleaned_arr[i * bin_size : (i + 1) * bin_size]) for i in range(self.target_sonar_rays)]
+            pooled = [np.max(cleaned_arr[i * bin_size : (i + 1) * bin_size]) for i in range(self.target_sonar_rays)]
             self.sonar_normalized = np.array(pooled, dtype=np.float32)
         else:
             self.sonar_normalized = cleaned_arr
@@ -157,7 +161,7 @@ class SensorNode(Node):
         Resets perception buffers and transient kinematic state between episodes.
         """
         self.frame_buffer.clear()
-        self.sonar_normalized = np.ones(self.target_sonar_rays, dtype=np.float32)
+        self.sonar_normalized = np.zeros(self.target_sonar_rays, dtype=np.float32)
         self.collision_detected = False
         self.linear_vel_body = np.zeros(3, dtype=np.float64)
         self.angular_vel_z = 0.0
