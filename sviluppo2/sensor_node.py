@@ -157,6 +157,7 @@ class SensorNode(Node):
         Resets perception buffers and transient kinematic state between episodes.
         """
         self.frame_buffer.clear()
+        self.sonar_normalized = np.ones(self.target_sonar_rays, dtype=np.float32)
         self.collision_detected = False
         self.linear_vel_body = np.zeros(3, dtype=np.float64)
         self.angular_vel_z = 0.0
@@ -233,6 +234,46 @@ class SensorNode(Node):
         ], dtype=np.float64)
 
         return np.concatenate([target_dir, norm_dist, kinematics]).astype(np.float64)
+
+    def get_sonar_nav_observation(self, target_world: np.ndarray) -> np.ndarray:
+        """
+        Builds a 53-dimensional sonar + navigation observation vector:
+        1. Sonar normalized ranges (45 dims, in [0.0, 1.0]):
+           - 45 min-pooled rays covering 360 degrees
+        2. Target direction unit vector in robot body frame (3 dims, in [-1.0, +1.0]):
+           - u_x: forward (+) / backward (-) -> maps to Surge
+           - u_y: left (+) / right (-)       -> maps to Sway / Yaw
+           - u_z: up (+) / down (-)          -> maps to Heave
+        3. Normalized distance to target (1 dim, in [0.0, 1.0]):
+           - dist / target_ref_range
+        4. Kinematic velocities in body frame (4 dims, in [-1.0, +1.0]):
+           - v_x, v_y, v_z, omega_z
+        """
+        sonar_feats = self.sonar_normalized
+
+        delta_world = np.asarray(target_world, dtype=np.float64) - self.pos_world
+        dist = float(np.linalg.norm(delta_world))
+
+        R = quat_to_rot_matrix(
+            self.quat_world[0], self.quat_world[1], self.quat_world[2], self.quat_world[3]
+        )
+        delta_body = R.T @ delta_world
+
+        if dist > 1e-4:
+            target_dir = delta_body / dist
+        else:
+            target_dir = np.zeros(3, dtype=np.float64)
+
+        norm_dist = np.array([np.clip(dist / self.target_ref_range, 0.0, 1.0)], dtype=np.float64)
+
+        kinematics = np.array([
+            np.clip(self.linear_vel_body[0] / 1.5, -1.0, 1.0),
+            np.clip(self.linear_vel_body[1] / 1.5, -1.0, 1.0),
+            np.clip(self.linear_vel_body[2] / 1.5, -1.0, 1.0),
+            np.clip(self.angular_vel_z / 1.0, -1.0, 1.0),
+        ], dtype=np.float64)
+
+        return np.concatenate([sonar_feats, target_dir, norm_dist, kinematics]).astype(np.float64)
 
     def timer_callback(self):
         sonar_ok = self.has_sonar

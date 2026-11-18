@@ -81,6 +81,7 @@ def evaluate(
         print("                  ESITO DEL TEST")
         print("=" * 65)
         print(f"  * Raggiunto Target:     {'SI! [SUCCESSO]' if res['reached_target'] else 'NO'}")
+        print(f"  * Collisione Ostacolo:  {'SI [CRASH!]' if res.get('collision', False) else 'NO [PULITO]'}")
         print(f"  * Distanza Iniziale:    {res['initial_dist']:.2f} m")
         print(f"  * Minima Distanza:      {res['min_dist']:.2f} m")
         print(f"  * Distanza Finale:      {res['final_dist']:.2f} m")

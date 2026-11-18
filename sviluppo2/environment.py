@@ -20,9 +20,12 @@ def sample_random_target(
     z_min: float = -2.8,
     z_max: float = -0.3,
     start_pos: np.ndarray = np.array([0.0, 0.0, -1.0]),
+    obstacle_xy: Optional[np.ndarray] = np.array([1.8, 0.7]),
+    obstacle_clearance: float = 0.8,
 ) -> np.ndarray:
     """
     Samples a random 3D target coordinate distributed spherically around start_pos.
+    Rejects targets that fall inside or too close to obstacles.
     """
     if rng is None:
         rng = np.random.RandomState(seed)
@@ -39,6 +42,12 @@ def sample_random_target(
         x = float(start_pos[0] + r_xy * np.cos(theta))
         y = float(start_pos[1] + r_xy * np.sin(theta))
         z = float(start_pos[2] + delta_z)
+
+        # Ensure target is not inside or too close to the obstacle pillar
+        if obstacle_xy is not None:
+            dist_to_obs = np.linalg.norm(np.array([x, y]) - np.asarray(obstacle_xy))
+            if dist_to_obs < obstacle_clearance:
+                continue
 
         return np.array([round(x, 3), round(y, 3), round(z, 3)], dtype=np.float64)
 

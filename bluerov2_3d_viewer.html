@@ -112,6 +112,13 @@
         startMarker.position.set(0, -1.0, 0);
         scene.add(startMarker);
 
+        // Obstacle Pillar (Vertical Cylinder: Radius 0.3m, Height 4.0m at Gazebo [1.8, 0.7, -2.0] -> Three.js [1.8, -2.0, -0.7])
+        const obsGeo = new THREE.CylinderGeometry(0.3, 0.3, 4.0, 32);
+        const obsMat = new THREE.MeshPhongMaterial({ color: 0xee2222, specular: 0x555555, shininess: 40 });
+        const obstacleMesh = new THREE.Mesh(obsGeo, obsMat);
+        obstacleMesh.position.set(1.8, -2.0, -0.7);
+        scene.add(obstacleMesh);
+
         // Trajectory Line
         const linePoints = trajectoryData.map(p => new THREE.Vector3(p.x, p.z, -p.y));
         const lineGeo = new THREE.BufferGeometry().setFromPoints(linePoints);

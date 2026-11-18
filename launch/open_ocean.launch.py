@@ -19,10 +19,59 @@ sl.declare_arg('rtf', default_value='-1.0', description='Real time factor: 1.0=r
 sl.declare_arg('target_x', default_value='3.5', description='Target X coordinate')
 sl.declare_arg('target_y', default_value='1.5', description='Target Y coordinate')
 sl.declare_arg('target_z', default_value='-1.5', description='Target Z coordinate')
+sl.declare_arg('obstacle', default_value=True, description='Spawn obstacle pillar')
+sl.declare_arg('obs_x', default_value='1.8', description='Obstacle X coordinate')
+sl.declare_arg('obs_y', default_value='0.7', description='Obstacle Y coordinate')
+sl.declare_arg('obs_z', default_value='-2.0', description='Obstacle Z coordinate')
+sl.declare_arg('obs_r', default_value='0.3', description='Obstacle radius')
+sl.declare_arg('obs_h', default_value='4.0', description='Obstacle height')
 
 
-def generate_world_sdf(output_path: str, target_pos=(3.5, 1.5, -1.5), rtf: float = 0.0, step_size: float = 0.02):
+def generate_world_sdf(
+    output_path: str,
+    target_pos=(3.5, 1.5, -1.5),
+    obstacle: bool = True,
+    obs_pos=(1.8, 0.7, -2.0),
+    obs_r: float = 0.3,
+    obs_h: float = 4.0,
+    rtf: float = 0.0,
+    step_size: float = 0.02
+):
     tx, ty, tz = target_pos
+    ox, oy, oz = obs_pos
+
+    obstacle_sdf = ""
+    if obstacle:
+        obstacle_sdf = f"""
+    <!-- Obstacle Pillar: Vertical Cylinder (Static, with collision and visual) -->
+    <model name="obstacle_pillar">
+      <static>true</static>
+      <pose>{ox:.3f} {oy:.3f} {oz:.3f} 0 0 0</pose>
+      <link name="pillar_link">
+        <collision name="pillar_collision">
+          <geometry>
+            <cylinder>
+              <radius>{obs_r:.3f}</radius>
+              <length>{obs_h:.3f}</length>
+            </cylinder>
+          </geometry>
+        </collision>
+        <visual name="pillar_visual">
+          <geometry>
+            <cylinder>
+              <radius>{obs_r:.3f}</radius>
+              <length>{obs_h:.3f}</length>
+            </cylinder>
+          </geometry>
+          <material>
+            <ambient>0.85 0.15 0.15 1.0</ambient>
+            <diffuse>0.85 0.20 0.20 1.0</diffuse>
+            <specular>0.40 0.40 0.40 1.0</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+"""
     sdf = f"""<?xml version="1.0" ?>
 <sdf version="1.6">
   <world name="ocean">
@@ -105,7 +154,7 @@ def generate_world_sdf(output_path: str, target_pos=(3.5, 1.5, -1.5), rtf: float
         </visual>
       </link>
     </model>
-
+{obstacle_sdf}
   </world>
 </sdf>
 """
@@ -121,12 +170,27 @@ def launch_setup():
     tx = float(sl.arg('target_x'))
     ty = float(sl.arg('target_y'))
     tz = float(sl.arg('target_z'))
+    obs_enabled = bool(sl.arg('obstacle'))
+    ox = float(sl.arg('obs_x'))
+    oy = float(sl.arg('obs_y'))
+    oz = float(sl.arg('obs_z'))
+    obs_r = float(sl.arg('obs_r'))
+    obs_h = float(sl.arg('obs_h'))
 
     effective_rtf = rtf_arg if rtf_arg >= 0.0 else (1.0 if gui else 0.0)
 
-    # 1. Generate clean open ocean SDF
+    # 1. Generate ocean SDF with target and obstacle pillar
     world_path = "/tmp/open_ocean_target.sdf"
-    generate_world_sdf(world_path, target_pos=(tx, ty, tz), rtf=effective_rtf, step_size=0.02)
+    generate_world_sdf(
+        world_path,
+        target_pos=(tx, ty, tz),
+        obstacle=obs_enabled,
+        obs_pos=(ox, oy, oz),
+        obs_r=obs_r,
+        obs_h=obs_h,
+        rtf=effective_rtf,
+        step_size=0.02,
+    )
 
     # 2. Launch Gazebo Fortress
     gz_args = "-r" if gui else "-r -s"

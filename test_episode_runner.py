@@ -48,25 +48,45 @@ def test_episode_runner():
 
     # Ingest synthetic image frame (16x16 dummy via empty buffer)
     # Target is set at [4.0, 1.0, -2.0]
-    obs = node.get_observation(node.target_world)
-    nav_obs = node.get_nav_observation(node.target_world)
+    obs_820 = node.get_observation(node.target_world)
+    obs_8 = node.get_nav_observation(node.target_world)
+    obs_53 = node.get_sonar_nav_observation(node.target_world)
 
     # Test 3: Input dimension verification
-    assert len(obs) == 820, f"Full observation vector error: expected 820, got {len(obs)}"
-    assert len(nav_obs) == 8, f"Navigation observation vector error: expected 8, got {len(nav_obs)}"
-    print(f'[PASS] Full observation vector preserved with exactly {len(obs)} dimensions (Sonar: 45, Camera: 768, Target: 3, Kinematics: 4)')
-    print(f'[PASS] Compact navigation observation vector verified with exactly {len(nav_obs)} dimensions:')
-    print(f'       - Target Direction Versor: 3 features (ux, uy, uz) in body frame: {nav_obs[:3].round(3)}')
-    print(f'       - Normalized Distance:     1 feature: {nav_obs[3]:.3f}')
-    print(f'       - Kinematics (Velocities): 4 features (vx, vy, vz, yaw_rate): {nav_obs[4:].round(3)}')
+    assert len(obs_820) == 820, f"Full observation vector error: expected 820, got {len(obs_820)}"
+    assert len(obs_8) == 8, f"Navigation observation vector error: expected 8, got {len(obs_8)}"
+    assert len(obs_53) == 53, f"Sonar+Nav observation vector error: expected 53, got {len(obs_53)}"
+    print(f'[PASS] Full observation vector preserved with exactly {len(obs_820)} dimensions (Sonar: 45, Camera: 768, Target: 3, Kinematics: 4)')
+    print(f'[PASS] Compact navigation vector verified with exactly {len(obs_8)} dimensions')
+    print(f'[PASS] Sonar + Navigation vector verified with exactly {len(obs_53)} dimensions (Sonar: 45, Versor: 3, Dist: 1, Kin: 4)')
 
-    # Test 4: Neural network forward inference with 8-dim navigation input
-    assert node.nn.input_size == 8, f"NN input size error: expected 8, got {node.nn.input_size}"
-    assert node.nn.param_count == 212, f"NN param count error: expected 212, got {node.nn.param_count}"
-    actions = node.nn.forward(nav_obs)
+    # Test 4: Neural network forward inference with 53-dim input
+    assert node.nn.input_size == 53, f"NN input size error: expected 53, got {node.nn.input_size}"
+    assert node.nn.param_count == 1860, f"NN param count error: expected 1860, got {node.nn.param_count}"
+    actions = node.nn.forward(obs_53)
     assert actions.shape == (4,), f"Action output shape error: {actions.shape}"
     assert np.all(actions >= -1.0) and np.all(actions <= 1.0), "Actions outside [-1.0, 1.0]"
-    print(f'[PASS] Lightweight MLP ({node.nn.param_count} weights) inference output: {actions.round(3)}')
+    print(f'[PASS] Sonar-Avoidance MLP ({node.nn.param_count} weights) forward inference output: {actions.round(3)}')
+
+    # Test 5: Collision detection logic
+    # Clean scan -> collision_detected should be False
+    assert not node.collision_detected, "Collision falsely flagged on 8.0m scan"
+    # Crash scan -> 1 beam at 0.30m (< 0.40m collision threshold)
+    scan_crash = LaserScan()
+    scan_crash.range_min = 0.2
+    scan_crash.range_max = 20.0
+    scan_crash.ranges = [8.0] * 359 + [0.30]
+    node.sonar_callback(scan_crash)
+    assert node.collision_detected, "Collision not flagged when sonar beam < 0.40m"
+    print('[PASS] Sonar obstacle collision detection (<0.40m threshold) verified')
+
+    # Test 6: Fitness computation with collision penalty
+    fit_clean = node.compute_fitness(initial_dist=4.0, final_dist=0.2, reached_target=True, steps_taken=30, max_steps=100, collision=False)
+    fit_crash = node.compute_fitness(initial_dist=4.0, final_dist=2.5, reached_target=False, steps_taken=30, max_steps=100, collision=True)
+    assert fit_clean['total_fitness'] > 200.0, f"Clean fitness too low: {fit_clean['total_fitness']}"
+    assert fit_crash['total_fitness'] < 0.0, f"Crash fitness not penalized: {fit_crash['total_fitness']}"
+    assert fit_crash['collision_penalty'] == -300.0, "Collision penalty not -300.0"
+    print(f'[PASS] Fitness penalty logic verified: Clean = {fit_clean["total_fitness"]:+.1f}, Crash = {fit_crash["total_fitness"]:+.1f}')
     print('================ ALL EPISODE RUNNER TESTS PASSED! ================\n')
 
     node.destroy_node()

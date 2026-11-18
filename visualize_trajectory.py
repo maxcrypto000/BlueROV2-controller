@@ -80,7 +80,17 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     xs = target[0] + threshold * np.outer(np.cos(u), np.sin(v))
     ys = target[1] + threshold * np.outer(np.sin(u), np.sin(v))
     zs = target[2] + threshold * np.outer(np.ones(np.size(u)), np.cos(v))
-    ax3d.plot_wireframe(xs, ys, zs, color='red', alpha=0.25, linewidth=0.6)
+    ax3d.plot_wireframe(xs, ys, zs, color='green', alpha=0.35, linewidth=0.8, label=f'Target Sphere (r={threshold}m)')
+
+    # Obstacle Pillar (Vertical Cylinder at X=1.8, Y=0.7, Radius=0.3m, Z in [-4, 0])
+    obs_x, obs_y, obs_r = 1.8, 0.7, 0.3
+    z_cyl = np.linspace(-3.5, 0.0, 15)
+    theta_cyl = np.linspace(0, 2 * np.pi, 20)
+    theta_grid, z_grid = np.meshgrid(theta_cyl, z_cyl)
+    x_grid = obs_x + obs_r * np.cos(theta_grid)
+    y_grid = obs_y + obs_r * np.sin(theta_grid)
+    ax3d.plot_surface(x_grid, y_grid, z_grid, color='crimson', alpha=0.45)
+    ax3d.plot(obs_x + obs_r * np.cos(theta_cyl), obs_y + obs_r * np.sin(theta_cyl), 0.0, color='darkred', linewidth=1.5, label='Ostacolo Pilastro (r=0.3m)')
 
     # Water Surface Reference (Z = 0)
     x_range = np.linspace(min(min(x_pts), start[0], target[0]) - 0.5, max(max(x_pts), start[0], target[0]) + 0.5, 5)

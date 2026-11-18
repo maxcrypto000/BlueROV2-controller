@@ -51,11 +51,11 @@ class EpisodeRunner(SensorNode):
     Executes closed-loop evaluation episodes for target navigation.
     """
 
-    def __init__(self, node_name: str = 'episode_runner'):
+    def __init__(self, node_name: str = 'episode_runner', input_size: int = 53, hidden_size: int = 32):
         super().__init__(node_name=node_name)
 
-        # Policy MLP: 8 inputs (Target unit versor 3 + Distance 1 + Kinematics 4) -> 16 hidden -> 4 outputs
-        self.nn = NeuralNetwork(input_size=8, hidden_size=16, output_size=4)
+        # Policy MLP: 53 inputs (Sonar 45 + Target unit versor 3 + Distance 1 + Kinematics 4) -> 32 hidden -> 4 outputs
+        self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
 
         # 4-DOF motion controller with feedforward trim
         self.motion = MotionController(node=self)
@@ -67,7 +67,9 @@ class EpisodeRunner(SensorNode):
         # 3D Target Marker publisher for RViz visualization
         self.marker_pub = self.create_publisher(Marker, '/bluerov2/target_marker', 10)
 
-        self.get_logger().info('=== [EpisodeRunner] Target-Only Navigation Node Ready ===')
+        self.get_logger().info(
+            f'=== [EpisodeRunner] Sonar Navigation & Obstacle Avoidance Ready ({self.nn.input_size} in, {self.nn.hidden_size} hidden) ==='
+        )
 
     def publish_target_marker(self):
         """
@@ -119,13 +121,14 @@ class EpisodeRunner(SensorNode):
         reached_target: bool,
         steps_taken: int,
         max_steps: int,
+        collision: bool = False,
         total_energy: float = 0.0,
         accumulated_progress: Optional[float] = None,
         min_dist: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
-        Computes scalar fitness for target navigation:
-        F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty
+        Computes scalar fitness for target navigation with obstacle avoidance:
+        F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty + Collision_Penalty
         Uses dense step-by-step distance progress:
             step_progress = prev_dist - curr_dist
             accumulated_progress += 50.0 * step_progress
@@ -136,28 +139,33 @@ class EpisodeRunner(SensorNode):
         else:
             progress_reward = 50.0 * (initial_dist - final_dist)
 
-        # Target reach bonus
-        target_bonus = 150.0 if reached_target else 0.0
+        # Target reach bonus (only awarded if reached safely without collision)
+        target_bonus = 150.0 if (reached_target and not collision) else 0.0
 
         # Time bonus for quick arrival
-        time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if reached_target else 0.0
+        time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if (reached_target and not collision) else 0.0
+
+        # Collision penalty
+        collision_penalty = -300.0 if collision else 0.0
 
         # Energy regularization
         energy_penalty = -0.005 * total_energy
 
-        total_fitness = float(progress_reward + target_bonus + time_bonus + energy_penalty)
+        total_fitness = float(progress_reward + target_bonus + time_bonus + energy_penalty + collision_penalty)
 
         return {
             'total_fitness': total_fitness,
             'progress_reward': float(progress_reward),
             'target_bonus': float(target_bonus),
             'time_bonus': float(time_bonus),
+            'collision_penalty': float(collision_penalty),
             'energy_penalty': float(energy_penalty),
             'initial_dist': float(initial_dist),
             'min_dist': float(min_dist if min_dist is not None else final_dist),
             'final_dist': float(final_dist),
             'progress_m': float(initial_dist - final_dist),
-            'reached_target': bool(reached_target),
+            'reached_target': bool(reached_target and not collision),
+            'collision': bool(collision),
             'steps_taken': int(steps_taken),
             'max_steps': int(max_steps),
             'total_energy': float(total_energy),
@@ -185,7 +193,7 @@ class EpisodeRunner(SensorNode):
         self.reset_robot(0.0, 0.0, -1.0, 0.0)
 
         # 2. Ensure initial sensor streams are alive
-        while rclpy.ok() and not self.has_odom:
+        while rclpy.ok() and not (self.has_odom and (self.has_sonar or self.nn.input_size == 8)):
             rclpy.spin_once(self, timeout_sec=0.05)
 
         # Strictly enforce that initial distance is measured from origin [0, 0, -1]
@@ -202,6 +210,7 @@ class EpisodeRunner(SensorNode):
         total_energy = 0.0
         step = 0
         reached_target = False
+        collision_occurred = False
         trajectory = []
         commands = []
 
@@ -238,6 +247,16 @@ class EpisodeRunner(SensorNode):
             if curr_dist < min_dist:
                 min_dist = curr_dist
 
+            # Early exit: Collision detected via Sonar (<0.40m) or geometric pillar proximity (<0.50m)
+            pillar_dist = float(np.linalg.norm(self.pos_world[:2] - np.array([1.8, 0.7])))
+            if self.collision_detected or pillar_dist < 0.50:
+                collision_occurred = True
+                if verbose:
+                    self.get_logger().warn(
+                        f'[COLLISION] Hit obstacle at step {step}! (Sonar: {self.collision_detected}, PillarDist: {pillar_dist:.2f}m)'
+                    )
+                break
+
             # Early exit: Target reached!
             if curr_dist < target_threshold:
                 reached_target = True
@@ -245,8 +264,11 @@ class EpisodeRunner(SensorNode):
                     self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
                 break
 
-            # 4. Perception observation (8-dim navigation vector)
-            obs = self.get_nav_observation(self.target_world)
+            # 4. Perception observation (53-dim sonar + navigation vector)
+            if self.nn.input_size == 53:
+                obs = self.get_sonar_nav_observation(self.target_world)
+            else:
+                obs = self.get_nav_observation(self.target_world)
 
             # 5. Forward inference
             actions = self.nn.forward(obs)
@@ -304,6 +326,7 @@ class EpisodeRunner(SensorNode):
             reached_target=reached_target,
             steps_taken=step,
             max_steps=max_steps,
+            collision=collision_occurred,
             total_energy=total_energy,
             accumulated_progress=accumulated_progress,
             min_dist=min_dist,
