@@ -1,0 +1,82 @@
+version: '3.8'
+
+services:
+  # ============================================================================
+  # 1. SIMULATION: Simulatore Gazebo Headless (Open Ocean + Ostacolo)
+  # ============================================================================
+  simulation:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_sim
+    restart: unless-stopped
+    network_mode: host
+    ipc: host
+    environment:
+      - DISPLAY=:99
+      - LIBGL_ALWAYS_SOFTWARE=1
+      - ROS_DOMAIN_ID=0
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: xvfb-run -a -s "-screen 0 1024x768x24" ros2 launch sviluppo2 open_ocean.launch.py gui:=false
+
+  # ============================================================================
+  # 2. EVOLUTION: Algoritmo Evolution Strategy (Addestramento neurale)
+  # ============================================================================
+  evolution:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_evo
+    network_mode: host
+    ipc: host
+    environment:
+      - ROS_DOMAIN_ID=0
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 24 --mc-samples 2 --duration 15.0
+
+  # ============================================================================
+  # 3. EVALUATE: Valutazione del miglior modello (genera eval_trajectory.csv/png)
+  # ============================================================================
+  evaluate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_eval
+    network_mode: host
+    ipc: host
+    environment:
+      - ROS_DOMAIN_ID=0
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: python3 evaluate_model.py
+
+  # ============================================================================
+  # 4. SHELL: Terminale interattivo per comandi ROS 2 manuali o test
+  # ============================================================================
+  shell:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_shell
+    network_mode: host
+    ipc: host
+    environment:
+      - ROS_DOMAIN_ID=0
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    stdin_open: true
+    tty: true
+    command: bash
+
