@@ -111,14 +111,14 @@ html_template = """<!DOCTYPE html>
         grid.position.y = -4;
         scene.add(grid);
 
-        // Target Sphere
-        const targetGeo = new THREE.SphereGeometry(0.40, 24, 24);
+        // Target Sphere (Radius 0.55m = target_threshold)
+        const targetGeo = new THREE.SphereGeometry(0.55, 24, 24);
         const targetMat = new THREE.MeshPhongMaterial({ color: 0xff3333, transparent: true, opacity: 0.55, emissive: 0x440000 });
         const targetSphere = new THREE.Mesh(targetGeo, targetMat);
         targetSphere.position.set(targetCoord[0], targetCoord[2], -targetCoord[1]);
         scene.add(targetSphere);
 
-        const targetWire = new THREE.Mesh(new THREE.SphereGeometry(0.40, 12, 12), new THREE.MeshBasicMaterial({ color: 0xff8888, wireframe: true }));
+        const targetWire = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 12), new THREE.MeshBasicMaterial({ color: 0xff8888, wireframe: true }));
         targetWire.position.copy(targetSphere.position);
         scene.add(targetWire);
 

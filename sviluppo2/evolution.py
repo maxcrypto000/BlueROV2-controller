@@ -273,8 +273,8 @@ def train_es(
 def main():
     parser = argparse.ArgumentParser(description="Target-Only Evolution Strategy for BlueROV2")
     parser.add_argument("--epochs", type=int, default=30, help="Number of training epochs")
-    parser.add_argument("--pop-size", type=int, default=20, help="Population size per generation")
-    parser.add_argument("--mc-samples", type=int, default=3, help="Number of Monte Carlo target scenarios per candidate (default 3)")
+    parser.add_argument("--pop-size", type=int, default=24, help="Population size per generation (default 24)")
+    parser.add_argument("--mc-samples", type=int, default=2, help="Number of Monte Carlo target scenarios per candidate (default 2)")
     parser.add_argument("--seed", type=int, default=42, help="Base random seed for Monte Carlo generation (default 42)")
     parser.add_argument("--alpha", type=float, default=0.02, help="Learning rate (default 0.02)")
     parser.add_argument("--sigma", type=float, default=0.10, help="Exploration noise scale (default 0.10)")

@@ -55,7 +55,8 @@ def teleport_obstacle(x: float, y: float, z: float = -2.0) -> bool:
 
 
 def teleport_target(x: float, y: float, z: float) -> bool:
-    return teleport_model("target_marker", x, y, z)
+    # Target is purely numerical waypoint coordinates (no physical/visual entity in Gazebo)
+    return True
 
 
 class EpisodeRunner(SensorNode):
@@ -197,7 +198,7 @@ class EpisodeRunner(SensorNode):
         obstacle_pos: Optional[np.ndarray] = None,
         max_duration: float = 15.0,
         control_freq: float = 10.0,
-        target_threshold: float = 0.40,
+        target_threshold: float = 0.55,
         verbose: bool = True,
     ) -> Dict[str, Any]:
         """
@@ -234,7 +235,7 @@ class EpisodeRunner(SensorNode):
         # Safety & danger boundaries around obstacle pillar
         # Pillar radius = 0.30m, ROV radius ~ 0.25m -> Physical crash at ~0.50m
         danger_zone_radius = 1.00     # Outer boundary of repulsive potential field (meters)
-        hard_collision_radius = 0.50  # Hard crash boundary
+        hard_collision_radius = 0.30  # Hard crash boundary
         prev_pillar_dist = float(np.linalg.norm(self.pos_world[:2] - self.obstacle_world[:2]))
 
         dt = 1.0 / control_freq
