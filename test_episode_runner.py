@@ -89,13 +89,16 @@ def test_episode_runner():
     assert np.max(node.sonar_normalized) > 0.95, f"Crash proximity too low: {np.max(node.sonar_normalized)}"
     print('[PASS] Sonar obstacle collision detection (<0.40m threshold, max proximity > 0.95) verified')
 
-    # Test 6: Fitness computation with collision penalty
+    # Test 6: Fitness computation with collision and proximity penalty
     fit_clean = node.compute_fitness(initial_dist=4.0, final_dist=0.2, reached_target=True, steps_taken=30, max_steps=100, collision=False)
     fit_crash = node.compute_fitness(initial_dist=4.0, final_dist=2.5, reached_target=False, steps_taken=30, max_steps=100, collision=True)
+    fit_prox = node.compute_fitness(initial_dist=4.0, final_dist=0.2, reached_target=True, steps_taken=30, max_steps=100, collision=False, proximity_penalty=45.0)
     assert fit_clean['total_fitness'] > 200.0, f"Clean fitness too low: {fit_clean['total_fitness']}"
     assert fit_crash['total_fitness'] < 0.0, f"Crash fitness not penalized: {fit_crash['total_fitness']}"
     assert fit_crash['collision_penalty'] <= -300.0, f"Collision penalty insufficient: {fit_crash['collision_penalty']}"
-    print(f'[PASS] Fitness penalty logic verified: Clean = {fit_clean["total_fitness"]:+.1f}, Crash = {fit_crash["total_fitness"]:+.1f}')
+    assert fit_prox['proximity_penalty'] == -45.0, f"Proximity penalty mismatch: {fit_prox['proximity_penalty']}"
+    assert np.isclose(fit_prox['total_fitness'], fit_clean['total_fitness'] - 45.0), "Proximity penalty not subtracted correctly"
+    print(f'[PASS] Fitness penalty logic verified: Clean = {fit_clean["total_fitness"]:+.1f}, Crash = {fit_crash["total_fitness"]:+.1f}, ProximityPen = {fit_prox["proximity_penalty"]:+.1f}')
     print('================ ALL EPISODE RUNNER TESTS PASSED! ================\n')
 
     node.destroy_node()

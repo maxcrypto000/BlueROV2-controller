@@ -99,14 +99,15 @@ class SensorNode(Node):
 
         cleaned = []
         collision = False
+        # Self-reflection deadband: rays <= range_min + 0.03m graze the robot mount/bracket
+        self_bracket_margin = 0.03
         for r in raw_ranges:
             if math.isnan(r) or math.isinf(r) or r >= range_max:
                 # Open water / no obstacle in range -> 0.0 proximity
                 cleaned.append(0.0)
-            elif r < range_min:
-                # Blind zone / immediate obstacle contact -> 1.0 maximum proximity
-                cleaned.append(1.0)
-                collision = True
+            elif r <= (range_min + self_bracket_margin):
+                # Self-reflection on sensor chassis / bracket -> ignore
+                cleaned.append(0.0)
             else:
                 # Proximity in (0.0, 1.0]: 1.0 is touching, 0.0 is at range_max
                 proximity = 1.0 - (r / range_max)

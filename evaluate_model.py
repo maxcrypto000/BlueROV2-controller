@@ -103,6 +103,8 @@ def evaluate(
         print(f"  * Distanza Finale:      {res['final_dist']:.2f} m")
         print(f"  * Progresso Netto:      {res['progress_m']:+.2f} m")
         print(f"  * Reward Progresso:     {res['progress_reward']:+.2f}")
+        print(f"  * Penalità Prossimità:  {res.get('proximity_penalty', 0.0):.2f}")
+        print(f"  * Penalità Collisione:  {res.get('collision_penalty', 0.0):.2f}")
         print(f"  * Step Eseguiti:        {res['steps_taken']}/{res['max_steps']}")
         print(f"  * Fitness Totale:       {res['total_fitness']:+.2f}")
         print("=" * 65 + "\n")

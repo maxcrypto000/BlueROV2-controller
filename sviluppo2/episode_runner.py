@@ -139,15 +139,14 @@ class EpisodeRunner(SensorNode):
         total_energy: float = 0.0,
         accumulated_progress: Optional[float] = None,
         min_dist: Optional[float] = None,
+        proximity_penalty: float = 0.0,
     ) -> Dict[str, Any]:
         """
         Computes scalar fitness for target navigation with obstacle avoidance:
-        F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty + Collision_Penalty
-        Uses dense step-by-step distance progress:
-            step_progress = prev_dist - curr_dist
-            accumulated_progress += 50.0 * step_progress
+        F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty + Collision_Penalty - Proximity_Penalty
+        Uses dense step-by-step distance progress and smooth repulsive obstacle proximity field.
         """
-        # Step-by-step progress reward (50 * delta_d per step)
+        # Step-by-step progress reward (150 * delta_d per step)
         if accumulated_progress is not None:
             progress_reward = accumulated_progress
         else:
@@ -159,13 +158,18 @@ class EpisodeRunner(SensorNode):
         # Time bonus for quick arrival
         time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if (reached_target and not collision) else 0.0
 
-        # Collision penalty
+        # Hard collision penalty
         collision_penalty = -500.0 if collision else 0.0
+
+        # Gradual obstacle proximity penalty (continuous repulsive field)
+        prox_penalty = -abs(float(proximity_penalty))
 
         # Energy regularization
         energy_penalty = -0.005 * total_energy
 
-        total_fitness = float(progress_reward + target_bonus + time_bonus + energy_penalty + collision_penalty)
+        total_fitness = float(
+            progress_reward + target_bonus + time_bonus + energy_penalty + collision_penalty + prox_penalty
+        )
 
         return {
             'total_fitness': total_fitness,
@@ -173,6 +177,7 @@ class EpisodeRunner(SensorNode):
             'target_bonus': float(target_bonus),
             'time_bonus': float(time_bonus),
             'collision_penalty': float(collision_penalty),
+            'proximity_penalty': float(prox_penalty),
             'energy_penalty': float(energy_penalty),
             'initial_dist': float(initial_dist),
             'min_dist': float(min_dist if min_dist is not None else final_dist),
@@ -224,6 +229,13 @@ class EpisodeRunner(SensorNode):
         prev_dist = initial_dist
         min_dist = initial_dist
         accumulated_progress = 0.0
+        accumulated_proximity_penalty = 0.0
+
+        # Safety & danger boundaries around obstacle pillar
+        # Pillar radius = 0.30m, ROV radius ~ 0.25m -> Physical crash at ~0.50m
+        danger_zone_radius = 1.00     # Outer boundary of repulsive potential field (meters)
+        hard_collision_radius = 0.50  # Hard crash boundary
+        prev_pillar_dist = float(np.linalg.norm(self.pos_world[:2] - self.obstacle_world[:2]))
 
         dt = 1.0 / control_freq
         max_steps = int(max_duration * control_freq)
@@ -274,9 +286,22 @@ class EpisodeRunner(SensorNode):
                     self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
                 break
 
-            # Early exit: Collision detected via geometric pillar proximity (<0.50m) or Sonar (<0.40m) outside target arrival zone
+            # Continuous Repulsive Potential Field (gradual obstacle proximity penalty)
             pillar_dist = float(np.linalg.norm(self.pos_world[:2] - self.obstacle_world[:2]))
-            if pillar_dist < 0.20 or (self.collision_detected and curr_dist > 0.60):
+            if pillar_dist < danger_zone_radius and curr_dist > 0.60:
+                # 1. Static penetration penalty: quadratic scale from 0.0 at danger_zone_radius (1.0m) to 1.0 at collision (0.50m)
+                penetration = min(1.0, max(0.0, (danger_zone_radius - pillar_dist) / (danger_zone_radius - hard_collision_radius)))
+                accumulated_proximity_penalty += 10.0 * (penetration ** 2)
+
+                # 2. Dynamic approach penalty: penalizes actively closing the distance to the obstacle
+                step_obs_closing = prev_pillar_dist - pillar_dist
+                if step_obs_closing > 0.0:
+                    accumulated_proximity_penalty += 100.0 * step_obs_closing
+
+            prev_pillar_dist = pillar_dist
+
+            # Early exit: Collision detected via geometric pillar proximity (<0.50m) or Sonar (<0.40m) outside target arrival zone
+            if pillar_dist < hard_collision_radius or (self.collision_detected and curr_dist > 0.60):
                 collision_occurred = True
                 if verbose:
                     self.get_logger().warn(
@@ -314,7 +339,8 @@ class EpisodeRunner(SensorNode):
                 self.get_logger().info(
                     f't={elapsed_sim:4.1f}s | Step {step:2d}/{max_steps} | '
                     f'Dist: {curr_dist:4.2f}m | MinDist: {min_dist:4.2f}m | '
-                    f'ProgressReward: {accumulated_progress:+.2f} | '
+                    f'PillarDist: {pillar_dist:4.2f}m | '
+                    f'Reward: {accumulated_progress:+.1f} | ProxPen: {-accumulated_proximity_penalty:.1f} | '
                     f'Cmd: [{surge:+.2f}, {sway:+.2f}, {heave:+.2f}, {yaw:+.2f}]'
                 )
 
@@ -350,6 +376,7 @@ class EpisodeRunner(SensorNode):
             total_energy=total_energy,
             accumulated_progress=accumulated_progress,
             min_dist=min_dist,
+            proximity_penalty=accumulated_proximity_penalty,
         )
         fitness_dict['trajectory'] = np.array(trajectory)
         fitness_dict['commands'] = np.array(commands)
