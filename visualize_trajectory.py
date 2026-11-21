@@ -45,14 +45,24 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     else:
         target = np.array([3.5, 1.5, -1.5])
 
-    # Read obstacles from CSV if available (4 Slalom Pillars)
+    # Read obstacles from CSV if available (up to 6 pillars)
     obstacles = []
-    if data.shape[1] >= 24:
+    if data.shape[1] >= 30:
+        for i in range(6):
+            c_idx = 12 + i * 3
+            oz = float(data[0, c_idx + 2])
+            if oz > -50.0:  # Skip hidden obstacles (z = -100m)
+                obstacles.append([float(data[0, c_idx]), float(data[0, c_idx + 1]), oz])
+    elif data.shape[1] >= 24:
         for i in range(4):
             c_idx = 12 + i * 3
-            obstacles.append([float(data[0, c_idx]), float(data[0, c_idx + 1]), float(data[0, c_idx + 2])])
+            oz = float(data[0, c_idx + 2])
+            if oz > -50.0:
+                obstacles.append([float(data[0, c_idx]), float(data[0, c_idx + 1]), oz])
     elif data.shape[1] >= 14:
-        obstacles.append([float(data[0, 12]), float(data[0, 13]), -2.0])
+        oz = float(data[0, 14]) if data.shape[1] >= 15 else -2.0
+        if oz > -50.0:
+            obstacles.append([float(data[0, 12]), float(data[0, 13]), oz])
     else:
         obstacles.append([1.8, 0.7, -2.0])
 
@@ -104,7 +114,7 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
         x_grid = ox + obs_r * np.cos(theta_grid)
         y_grid = oy + obs_r * np.sin(theta_grid)
         ax3d.plot_surface(x_grid, y_grid, z_grid, color='crimson', alpha=0.45)
-        lbl = 'Pilastri Slalom (r=0.3m)' if i == 0 else ""
+        lbl = f'Pilastri Ostacolo (r={obs_r}m)' if i == 0 else ""
         ax3d.plot(ox + obs_r * np.cos(theta_cyl), oy + obs_r * np.sin(theta_cyl), 0.0, color='darkred', linewidth=1.5, label=lbl)
 
     # Water Surface Reference (Z = 0)

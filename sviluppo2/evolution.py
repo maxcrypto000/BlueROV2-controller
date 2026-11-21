@@ -187,7 +187,7 @@ def train_es(
     print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
     print(f"  * Total Epochs:       {num_epochs}")
     print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.3m]")
-    print(f"  * Obstacle Layout:    4 Slalom Pillars (Staged in transit corridor)")
+    print(f"  * Obstacle Layout:    3 to 6 Random 360° Pillars (Free Gap >= 1.0m)")
     print(f"  * Telemetry Log:      {csv_log_path}")
     print(f"  * Best Model Path:    {best_model_path}")
     print("=" * 70 + "\n")

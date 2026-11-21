@@ -78,8 +78,8 @@ def evaluate(
             obs_info = f"Manuale ({len(obstacles)} ostacoli)"
         else:
             obstacles = scen['obstacles']
-            obs_lines = [f"[{o[0]:.2f}, {o[1]:.2f}, {o[2]:.2f}]" for o in obstacles]
-            obs_info = f"4 Pilastri Slalom: " + ", ".join(obs_lines)
+            obs_lines = [f"#{i+1}: [{o[0]:.2f}, {o[1]:.2f}, {o[2]:.2f}]" for i, o in enumerate(obstacles)]
+            obs_info = f"{len(obstacles)} Pilastri a 360°: " + ", ".join(obs_lines)
 
     start_pos = np.array([0.0, 0.0, -1.0])
     initial_dist = float(np.linalg.norm(target - start_pos))
@@ -123,18 +123,16 @@ def evaluate(
             cmds = res['commands']
             target_cols = np.tile(target, (len(traj), 1))
 
-            # Matrice per i 4 pilastri (shape: len(traj), 12)
-            if len(obstacles) < 4:
-                padded_obs = np.zeros((4, 3))
-                padded_obs[:len(obstacles)] = obstacles
-            else:
-                padded_obs = obstacles[:4]
+            # Matrice per fino a 6 pilastri (shape: len(traj), 18)
+            padded_obs = np.full((6, 3), -100.0, dtype=np.float64)
+            n_obs = min(len(obstacles), 6)
+            padded_obs[:n_obs] = obstacles[:n_obs]
             obs_cols = np.tile(padded_obs.flatten(), (len(traj), 1))
             legacy_obs = np.tile(padded_obs[0], (len(traj), 1))
 
             combined = np.hstack([traj, cmds, target_cols, obs_cols, legacy_obs])
             csv_path = "eval_trajectory.csv"
-            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs1_x,obs1_y,obs1_z,obs2_x,obs2_y,obs2_z,obs3_x,obs3_y,obs3_z,obs4_x,obs4_y,obs4_z,obs_x,obs_y,obs_z"
+            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs1_x,obs1_y,obs1_z,obs2_x,obs2_y,obs2_z,obs3_x,obs3_y,obs3_z,obs4_x,obs4_y,obs4_z,obs5_x,obs5_y,obs5_z,obs6_x,obs6_y,obs6_z,obs_x,obs_y,obs_z"
             np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
             print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
             print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py")

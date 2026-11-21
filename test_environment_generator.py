@@ -21,7 +21,7 @@ from sviluppo2.episode_runner import teleport_target, teleport_obstacles, telepo
 
 def test_geometric_constraints(num_trials: int = 500) -> bool:
     print("\n" + "=" * 70)
-    print("      VERIFICA GEOMETRICA GENERATORE SCENARI (MULTI-PILLAR SLALOM)")
+    print("      VERIFICA GEOMETRICA GENERATORE SCENARI (3-6 PILASTRI A 360°)")
     print("=" * 70)
 
     start_pos = np.array([0.0, 0.0, -1.0])
@@ -33,7 +33,7 @@ def test_geometric_constraints(num_trials: int = 500) -> bool:
         obstacles = scen['obstacles']
         r_t = scen['r_target']
 
-        assert len(obstacles) == 4, f"Trial {i}: Deve generare esattamente 4 pilastri, trovati: {len(obstacles)}"
+        assert 3 <= len(obstacles) <= 6, f"Trial {i}: Deve generare tra 3 e 6 pilastri, trovati: {len(obstacles)}"
 
         # 1. Target distance & depth
         assert 2.99 <= r_t <= 5.01, f"Trial {i}: r_target out of range: {r_t}"
@@ -43,19 +43,19 @@ def test_geometric_constraints(num_trials: int = 500) -> bool:
         for idx, obs in enumerate(obstacles):
             d_start = np.linalg.norm(obs[:2] - start_pos[:2])
             d_target = np.linalg.norm(obs[:2] - target[:2])
-            assert d_start >= 0.69, f"Trial {i}, Obs {idx}: Troppo vicino alla partenza ({d_start:.2f}m < 0.70m)"
-            assert d_target >= 0.69, f"Trial {i}, Obs {idx}: Troppo vicino al target ({d_target:.2f}m < 0.70m)"
+            assert d_start >= 0.84, f"Trial {i}, Obs {idx}: Troppo vicino alla partenza ({d_start:.2f}m < 0.85m)"
+            assert d_target >= 0.79, f"Trial {i}, Obs {idx}: Troppo vicino al target ({d_target:.2f}m < 0.80m)"
 
-        # 3. Check inter-pillar distance (passable corridor guaranteed)
+        # 3. Check inter-pillar distance (passable corridor guaranteed >= 1.60m)
         for j in range(len(obstacles)):
             for k in range(j + 1, len(obstacles)):
                 d_inter = np.linalg.norm(obstacles[j][:2] - obstacles[k][:2])
-                assert d_inter >= 0.84, f"Trial {i}: Pilastri {j} e {k} troppo vicini ({d_inter:.2f}m < 0.85m)"
+                assert d_inter >= 1.59, f"Trial {i}: Pilastri {j} e {k} troppo vicini ({d_inter:.2f}m < 1.60m)"
 
     print(f"[PASS] {num_trials}/{num_trials} scenari casuali rispettano rigorosamente le specifiche:")
     print(f"       - Target: R in [3.0m, 5.0m], Quota Z in [-2.8m, -0.3m] a 360°")
-    print(f"       - 4 Pilastri a tappe progressive (slalom ad alternanza laterale)")
-    print(f"       - Clearances garantite: drone > 0.70m, target > 0.70m, inter-pilastro > 0.85m")
+    print(f"       - Numero di ostacoli casuale: N in [3, 6] distribuiti a 360°")
+    print(f"       - Clearances garantite: drone >= 0.85m, target >= 0.80m, inter-pilastro >= 1.60m (gap libero >= 1.0m)")
 
     # Test CRN determinism
     s1 = sample_epoch_scenarios(epoch=7, num_samples=3, base_seed=42)

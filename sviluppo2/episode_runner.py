@@ -55,18 +55,25 @@ def teleport_obstacle(x: float, y: float, z: float = -2.0, name: str = "obstacle
     return teleport_model(name, x, y, z)
 
 
-def teleport_obstacles(obstacles: np.ndarray) -> bool:
+def teleport_obstacles(obstacles: np.ndarray, max_pillars: int = 6) -> bool:
     """
-    Instantly teleports all 4 obstacle pillars in Gazebo Fortress (<10ms total).
+    Instantly teleports active obstacle pillars in Gazebo Fortress (<10ms total).
+    Unused pillars (if len(obstacles) < max_pillars) are hidden far away at z = -100m.
     """
     success = True
     obs_arr = np.asarray(obstacles, dtype=np.float64)
-    for i, obs in enumerate(obs_arr):
+    n_active = len(obs_arr)
+    for i in range(max_pillars):
         p_name = f"obstacle_pillar_{i+1}"
-        ok = teleport_model(p_name, float(obs[0]), float(obs[1]), float(obs[2]))
+        if i < n_active:
+            ox, oy, oz = float(obs_arr[i][0]), float(obs_arr[i][1]), float(obs_arr[i][2])
+        else:
+            # Hide unused pillar deep in the abyss (zero sonar reflection, zero collision)
+            ox, oy, oz = 100.0, 100.0, -100.0
+        ok = teleport_model(p_name, ox, oy, oz)
         if i == 0:
-            teleport_model("obstacle_pillar", float(obs[0]), float(obs[1]), float(obs[2]))
-        if not ok:
+            teleport_model("obstacle_pillar", ox, oy, oz)
+        if not ok and i < n_active:
             success = False
     return success
 
@@ -93,12 +100,14 @@ class EpisodeRunner(SensorNode):
         # Default target position in open water [X, Y, Z]
         self.target_world = np.array([3.5, 1.5, -1.5], dtype=np.float64)
 
-        # Default 4 obstacle pillar positions in open water [X, Y, Z]
+        # Default 3D Obstacle positions (up to 6 pillars)
         self.obstacles_world = np.array([
-            [1.0, 0.4, -2.0],
-            [1.8, -0.4, -2.0],
-            [2.6, 0.4, -2.0],
-            [3.4, -0.3, -2.0]
+            [1.6, 0.0, -2.0],
+            [0.0, 1.8, -2.0],
+            [-1.6, 0.0, -2.0],
+            [0.0, -1.8, -2.0],
+            [1.8, 1.8, -2.0],
+            [-1.8, -1.8, -2.0]
         ], dtype=np.float64)
         self.obstacle_world = self.obstacles_world[0]
 
@@ -243,14 +252,10 @@ class EpisodeRunner(SensorNode):
             obs_in = np.asarray(obstacle_pos, dtype=np.float64)
             if obs_in.ndim == 2:
                 self.obstacles_world = obs_in
-                teleport_obstacles(self.obstacles_world)
-                self.obstacle_world = self.obstacles_world[0]
             else:
                 self.obstacles_world = np.array([obs_in], dtype=np.float64)
-                self.obstacle_world = self.obstacles_world[0]
-                teleport_obstacle(obs_in[0], obs_in[1], obs_in[2])
-                for j in range(2, 5):
-                    teleport_model(f"obstacle_pillar_{j}", 100.0, 100.0, -100.0)
+            teleport_obstacles(self.obstacles_world)
+            self.obstacle_world = self.obstacles_world[0]
 
         # 1. Reset robot to start position
         self.reset_robot(0.0, 0.0, -1.0, 0.0)

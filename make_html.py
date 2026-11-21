@@ -15,13 +15,15 @@ else:
     target_coord = [3.5, 1.5, -1.5]
 
 obstacles_list = []
-for i in range(1, 5):
+for i in range(1, 7):
     if f'obs{i}_x' in df.columns:
-        obstacles_list.append([
-            float(df[f'obs{i}_x'].iloc[0]),
-            float(df[f'obs{i}_y'].iloc[0]),
-            float(df[f'obs{i}_z'].iloc[0]),
-        ])
+        oz = float(df[f'obs{i}_z'].iloc[0])
+        if oz > -50.0:  # Include only active pillars, skip hidden ones at z=-100m
+            obstacles_list.append([
+                float(df[f'obs{i}_x'].iloc[0]),
+                float(df[f'obs{i}_y'].iloc[0]),
+                oz,
+            ])
 if not obstacles_list and 'obs_x' in df.columns:
     obstacles_list.append([float(df['obs_x'].iloc[0]), float(df['obs_y'].iloc[0]), float(df['obs_z'].iloc[0])])
 if not obstacles_list:

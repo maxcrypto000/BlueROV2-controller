@@ -45,10 +45,12 @@ def generate_world_sdf(
     obstacle_sdf = ""
     if obstacle:
         default_positions = [
-            (ox, oy, oz),
-            (ox + 0.8, oy - 0.7, oz),
-            (ox + 1.6, oy + 0.6, oz),
-            (ox + 2.4, oy - 0.5, oz),
+            (1.6, 0.0, oz),
+            (0.0, 1.8, oz),
+            (-1.6, 0.0, oz),
+            (0.0, -1.8, oz),
+            (1.8, 1.8, oz),
+            (-1.8, -1.8, oz),
         ]
         pillars_xml = []
         for i, (px, py, pz) in enumerate(default_positions, 1):
