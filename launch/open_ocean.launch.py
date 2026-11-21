@@ -25,6 +25,7 @@ sl.declare_arg('obs_y', default_value='0.7', description='Obstacle Y coordinate'
 sl.declare_arg('obs_z', default_value='-2.0', description='Obstacle Z coordinate')
 sl.declare_arg('obs_r', default_value='0.3', description='Obstacle radius')
 sl.declare_arg('obs_h', default_value='4.0', description='Obstacle height')
+sl.declare_arg('render_engine', default_value='ogre2', description='Rendering engine (ogre2 for GPU/EGL or ogre)')
 
 
 def generate_world_sdf(
@@ -35,7 +36,8 @@ def generate_world_sdf(
     obs_r: float = 0.3,
     obs_h: float = 4.0,
     rtf: float = 0.0,
-    step_size: float = 0.02
+    step_size: float = 0.02,
+    render_engine: str = 'ogre2',
 ):
     tx, ty, tz = target_pos
     ox, oy, oz = obs_pos
@@ -89,7 +91,7 @@ def generate_world_sdf(
     <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster"/>
     <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu"/>
     <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
-      <render_engine>ogre</render_engine>
+      <render_engine>{render_engine}</render_engine>
     </plugin>
     <plugin filename="ignition-gazebo-buoyancy-system" name="ignition::gazebo::systems::Buoyancy">
       <graded_buoyancy>
@@ -156,6 +158,7 @@ def launch_setup():
     oz = float(sl.arg('obs_z'))
     obs_r = float(sl.arg('obs_r'))
     obs_h = float(sl.arg('obs_h'))
+    render_eng = str(sl.arg('render_engine'))
 
     effective_rtf = rtf_arg if rtf_arg >= 0.0 else (1.0 if gui else 0.0)
 
@@ -170,6 +173,7 @@ def launch_setup():
         obs_h=obs_h,
         rtf=effective_rtf,
         step_size=0.02,
+        render_engine=render_eng,
     )
 
     # 2. Launch Gazebo Fortress
