@@ -1,7 +1,13 @@
-import pandas as pd
+import os
 import json
+import pandas as pd
 
-df = pd.read_csv(r'C:\Users\maxbu\Desktop\uni\Tirocinio\sviluppo2\eval_trajectory.csv')
+base_dir = os.path.dirname(os.path.abspath(__file__))
+csv_path = os.path.join(base_dir, 'eval_trajectory.csv')
+if not os.path.exists(csv_path):
+    csv_path = 'eval_trajectory.csv'
+
+df = pd.read_csv(csv_path)
 data_json = df.to_json(orient='records')
 if 'target_x' in df.columns:
     target_coord = [float(df['target_x'].iloc[0]), float(df['target_y'].iloc[0]), float(df['target_z'].iloc[0])]
@@ -264,8 +270,9 @@ html_content = (
     .replace('__OBS_COORD__', json.dumps(obs_coord))
     .replace('__OBSTACLES_LIST__', json.dumps(obstacles_list))
 )
-with open(r'C:\Users\maxbu\Desktop\uni\Tirocinio\sviluppo2\bluerov2_3d_viewer.html', 'w', encoding='utf-8') as f:
+output_html = os.path.join(base_dir, 'bluerov2_3d_viewer.html')
+with open(output_html, 'w', encoding='utf-8') as f:
     f.write(html_content)
 
-print('bluerov2_3d_viewer.html generato con successo!')
+print(f'bluerov2_3d_viewer.html generato con successo in: {output_html}')
 

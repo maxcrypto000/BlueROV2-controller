@@ -25,6 +25,32 @@ services:
     command: ros2 launch sviluppo2 open_ocean.launch.py gui:=false
 
   # ============================================================================
+  # 1B. SIMULATION GUI: Simulatore Gazebo 3D Visivo (Finestra su Desktop Remoto)
+  # ============================================================================
+  simulation_gui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_sim_gui
+    network_mode: host
+    ipc: host
+    init: true
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      - DISPLAY=${DISPLAY:-:10}
+      - ROS_DOMAIN_ID=0
+      - ROS_LOCALHOST_ONLY=1
+      - IGN_IP=127.0.0.1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    working_dir: /ros2_ws/src/sviluppo2
+    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0
+
+  # ============================================================================
   # 2. EVOLUTION: Algoritmo Evolution Strategy (Addestramento neurale)
   # ============================================================================
   evolution:
@@ -44,7 +70,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 32 --mc-samples 4 --duration 20.0 --checkpoint checkpoint_latest.npy
+    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 32 --mc-samples 4 --duration 20.0
 
   # ============================================================================
   # 3. EVALUATE: Valutazione del miglior modello (genera eval_trajectory.csv/png)

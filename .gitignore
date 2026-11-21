@@ -1,17 +1,53 @@
-# ROS 2 build directories
+# ==============================================================================
+# ROS 2 & Build artifacts
+# ==============================================================================
 build/
 install/
 log/
+.ros/
 
-# Python cache & bytecode
+# ==============================================================================
+# Python cache & compiled bytecode
+# ==============================================================================
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
+*.egg-info/
+dist/
 
-# Environments & IDEs
+# ==============================================================================
+# Virtual Environments & IDEs
+# ==============================================================================
+.venv/
+venv/
+env/
 .vscode/
 .idea/
 *.swp
 *~
+.directory
 
+# ==============================================================================
+# Operating System files
+# ==============================================================================
+.DS_Store
+Thumbs.db
+ehthumbs.db
+
+# ==============================================================================
+# Generated Simulation & Training Artifacts
+# ==============================================================================
+# Trajectory runs and evaluation outputs (generated automatically)
+eval_trajectory.csv
+eval_trajectory.png
+training_curves.png
+bluerov2_3d_viewer.html
+
+# Intermediate Checkpoints and Backups
+checkpoint_*.npy
+*_checkpoint_*.npy
+*backup*.npy
+
+# Temporary files and logs
+*.log
