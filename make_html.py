@@ -8,10 +8,19 @@ if 'target_x' in df.columns:
 else:
     target_coord = [3.5, 1.5, -1.5]
 
-if 'obs_x' in df.columns:
-    obs_coord = [float(df['obs_x'].iloc[0]), float(df['obs_y'].iloc[0]), float(df['obs_z'].iloc[0])]
-else:
-    obs_coord = [1.8, 0.7, -2.0]
+obstacles_list = []
+for i in range(1, 5):
+    if f'obs{i}_x' in df.columns:
+        obstacles_list.append([
+            float(df[f'obs{i}_x'].iloc[0]),
+            float(df[f'obs{i}_y'].iloc[0]),
+            float(df[f'obs{i}_z'].iloc[0]),
+        ])
+if not obstacles_list and 'obs_x' in df.columns:
+    obstacles_list.append([float(df['obs_x'].iloc[0]), float(df['obs_y'].iloc[0]), float(df['obs_z'].iloc[0])])
+if not obstacles_list:
+    obstacles_list = [[1.8, 0.7, -2.0]]
+obs_coord = obstacles_list[0]
 
 html_template = """<!DOCTYPE html>
 <html lang="it">
@@ -127,13 +136,15 @@ html_template = """<!DOCTYPE html>
         startMarker.position.set(0, -1.0, 0);
         scene.add(startMarker);
 
-        // Obstacle Pillar (Vertical Cylinder: Radius 0.3m, Height 4.0m)
-        const obsCoord = __OBS_COORD__;
+        // Obstacle Pillars (Vertical Cylinders: Radius 0.3m, Height 4.0m)
+        const obstaclesList = __OBSTACLES_LIST__;
         const obsGeo = new THREE.CylinderGeometry(0.3, 0.3, 4.0, 32);
         const obsMat = new THREE.MeshPhongMaterial({ color: 0xee2222, specular: 0x555555, shininess: 40 });
-        const obstacleMesh = new THREE.Mesh(obsGeo, obsMat);
-        obstacleMesh.position.set(obsCoord[0], obsCoord[2], -obsCoord[1]);
-        scene.add(obstacleMesh);
+        obstaclesList.forEach((coord, i) => {
+            const obstacleMesh = new THREE.Mesh(obsGeo, obsMat);
+            obstacleMesh.position.set(coord[0], coord[2], -coord[1]);
+            scene.add(obstacleMesh);
+        });
 
         // Trajectory Line
         const linePoints = trajectoryData.map(p => new THREE.Vector3(p.x, p.z, -p.y));
@@ -251,6 +262,7 @@ html_content = (
     .replace('__MAX_IDX__', str(len(df) - 1))
     .replace('__TARGET_COORD__', json.dumps(target_coord))
     .replace('__OBS_COORD__', json.dumps(obs_coord))
+    .replace('__OBSTACLES_LIST__', json.dumps(obstacles_list))
 )
 with open(r'C:\Users\maxbu\Desktop\uni\Tirocinio\sviluppo2\bluerov2_3d_viewer.html', 'w', encoding='utf-8') as f:
     f.write(html_content)

@@ -45,13 +45,19 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     else:
         target = np.array([3.5, 1.5, -1.5])
 
-    # Read obstacle from CSV if available (Dynamic obstacle pillar)
-    if data.shape[1] >= 14:
-        obs_x, obs_y = float(data[0, 12]), float(data[0, 13])
+    # Read obstacles from CSV if available (4 Slalom Pillars)
+    obstacles = []
+    if data.shape[1] >= 24:
+        for i in range(4):
+            c_idx = 12 + i * 3
+            obstacles.append([float(data[0, c_idx]), float(data[0, c_idx + 1]), float(data[0, c_idx + 2])])
+    elif data.shape[1] >= 14:
+        obstacles.append([float(data[0, 12]), float(data[0, 13]), -2.0])
     else:
-        obs_x, obs_y = 1.8, 0.7
+        obstacles.append([1.8, 0.7, -2.0])
+
     start = np.array([0.0, 0.0, -1.0])
-    threshold = 0.40
+    threshold = 0.55
 
     min_dist = np.min(dist_pts)
     final_dist = dist_pts[-1]
@@ -88,15 +94,18 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     zs = target[2] + threshold * np.outer(np.ones(np.size(u)), np.cos(v))
     ax3d.plot_wireframe(xs, ys, zs, color='green', alpha=0.35, linewidth=0.8, label=f'Target Sphere (r={threshold}m)')
 
-    # Obstacle Pillar (Vertical Cylinder at X=1.8, Y=0.7, Radius=0.3m, Z in [-4, 0])
-    obs_x, obs_y, obs_r = 1.8, 0.7, 0.3
+    # Obstacle Pillars (Vertical Cylinders: Radius=0.3m, Z in [-3.5, 0.0])
+    obs_r = 0.3
     z_cyl = np.linspace(-3.5, 0.0, 15)
     theta_cyl = np.linspace(0, 2 * np.pi, 20)
     theta_grid, z_grid = np.meshgrid(theta_cyl, z_cyl)
-    x_grid = obs_x + obs_r * np.cos(theta_grid)
-    y_grid = obs_y + obs_r * np.sin(theta_grid)
-    ax3d.plot_surface(x_grid, y_grid, z_grid, color='crimson', alpha=0.45)
-    ax3d.plot(obs_x + obs_r * np.cos(theta_cyl), obs_y + obs_r * np.sin(theta_cyl), 0.0, color='darkred', linewidth=1.5, label='Ostacolo Pilastro (r=0.3m)')
+    for i, obs in enumerate(obstacles):
+        ox, oy = obs[0], obs[1]
+        x_grid = ox + obs_r * np.cos(theta_grid)
+        y_grid = oy + obs_r * np.sin(theta_grid)
+        ax3d.plot_surface(x_grid, y_grid, z_grid, color='crimson', alpha=0.45)
+        lbl = 'Pilastri Slalom (r=0.3m)' if i == 0 else ""
+        ax3d.plot(ox + obs_r * np.cos(theta_cyl), oy + obs_r * np.sin(theta_cyl), 0.0, color='darkred', linewidth=1.5, label=lbl)
 
     # Water Surface Reference (Z = 0)
     x_range = np.linspace(min(min(x_pts), start[0], target[0]) - 0.5, max(max(x_pts), start[0], target[0]) + 0.5, 5)

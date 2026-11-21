@@ -17,7 +17,7 @@ from sviluppo2.episode_runner import EpisodeRunner
 
 def evaluate(
     model_path: str = "best_model.npy",
-    duration: float = 15.0,
+    duration: float = 25.0,
     seed: Optional[int] = None,
     target_override: Optional[np.ndarray] = None,
     obstacle_override: Optional[np.ndarray] = None,
@@ -51,44 +51,52 @@ def evaluate(
         rclpy.shutdown()
         sys.exit(1)
 
-    # Determina coordinate del target e dell'ostacolo nel cono
+    # Determina coordinate del target e dei 4 ostacoli
     if target_override is not None:
         target = np.asarray(target_override, dtype=np.float64)
         target_info = f"Manuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}]"
         if obstacle_override is not None:
-            obstacle = np.asarray(obstacle_override, dtype=np.float64)
-            obs_info = f"Manuale [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}]"
+            obs_in = np.asarray(obstacle_override, dtype=np.float64)
+            obstacles = obs_in if obs_in.ndim == 2 else np.array([obs_in])
+            obs_info = f"Manuale ({len(obstacles)} ostacoli)"
         else:
-            obstacle = np.array([1.8, 0.7, -2.0], dtype=np.float64)
-            obs_info = f"Default [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}]"
+            obstacles = np.array([
+                [1.0, 0.4, -2.0],
+                [1.8, -0.4, -2.0],
+                [2.6, 0.4, -2.0],
+                [3.4, -0.3, -2.0]
+            ], dtype=np.float64)
+            obs_info = "Default 4 Pilastri"
     else:
         actual_seed = seed if seed is not None else int(np.random.randint(1, 100000))
         scen = sample_scenario(seed=actual_seed)
         target = scen['target']
         target_info = f"Casuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}] (Seed: {actual_seed})"
         if obstacle_override is not None:
-            obstacle = np.asarray(obstacle_override, dtype=np.float64)
-            obs_info = f"Manuale [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}]"
+            obs_in = np.asarray(obstacle_override, dtype=np.float64)
+            obstacles = obs_in if obs_in.ndim == 2 else np.array([obs_in])
+            obs_info = f"Manuale ({len(obstacles)} ostacoli)"
         else:
-            obstacle = scen['obstacle']
-            obs_info = f"Nel cono [{obstacle[0]:.2f}, {obstacle[1]:.2f}, {obstacle[2]:.2f}] (Apertura cono: {scen['delta_theta_deg']:+.1f}°)"
+            obstacles = scen['obstacles']
+            obs_lines = [f"[{o[0]:.2f}, {o[1]:.2f}, {o[2]:.2f}]" for o in obstacles]
+            obs_info = f"4 Pilastri Slalom: " + ", ".join(obs_lines)
 
     start_pos = np.array([0.0, 0.0, -1.0])
     initial_dist = float(np.linalg.norm(target - start_pos))
 
     try:
         print("=" * 65)
-        print("   VALUTAZIONE MODELLO — NAVIGAZIONE & EVITAMENTO OSTACOLO")
+        print("   VALUTAZIONE MODELLO — NAVIGAZIONE & EVITAMENTO MULTI-OSTACOLO")
         print("=" * 65)
         print(f"Start:    [{start_pos[0]:.2f}, {start_pos[1]:.2f}, {start_pos[2]:.2f}]")
         print(f"Target:   {target_info}")
-        print(f"Ostacolo: {obs_info}")
+        print(f"Ostacoli: {obs_info}")
         print(f"Distanza Iniziale Target: {initial_dist:.2f} metri\n")
 
         res = runner.run_episode(
             weights=weights,
             target_pos=target,
-            obstacle_pos=obstacle,
+            obstacle_positions=obstacles,
             max_duration=duration,
             verbose=True,
         )
@@ -114,11 +122,19 @@ def evaluate(
             traj = res['trajectory']
             cmds = res['commands']
             target_cols = np.tile(target, (len(traj), 1))
-            obs_cols = np.tile(obstacle, (len(traj), 1))
-            # Header: time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs_x,obs_y,obs_z
-            combined = np.hstack([traj, cmds, target_cols, obs_cols])
+
+            # Matrice per i 4 pilastri (shape: len(traj), 12)
+            if len(obstacles) < 4:
+                padded_obs = np.zeros((4, 3))
+                padded_obs[:len(obstacles)] = obstacles
+            else:
+                padded_obs = obstacles[:4]
+            obs_cols = np.tile(padded_obs.flatten(), (len(traj), 1))
+            legacy_obs = np.tile(padded_obs[0], (len(traj), 1))
+
+            combined = np.hstack([traj, cmds, target_cols, obs_cols, legacy_obs])
             csv_path = "eval_trajectory.csv"
-            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs_x,obs_y,obs_z"
+            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs1_x,obs1_y,obs1_z,obs2_x,obs2_y,obs2_z,obs3_x,obs3_y,obs3_z,obs4_x,obs4_y,obs4_z,obs_x,obs_y,obs_z"
             np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
             print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
             print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py")
@@ -136,7 +152,7 @@ def evaluate(
 def main():
     parser = argparse.ArgumentParser(description="Valuta la policy del BlueROV2 su target fisso o casuale")
     parser.add_argument("--model", type=str, default="best_model.npy", help="Percorso del file best_model.npy")
-    parser.add_argument("--duration", type=float, default=15.0, help="Durata massima del rollout (secondi)")
+    parser.add_argument("--duration", type=float, default=25.0, help="Durata massima del rollout (secondi)")
     parser.add_argument("--seed", type=int, default=None, help="Seed casuale per la posizione del target")
     parser.add_argument("--target", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Target manuale X Y Z")
     parser.add_argument("--obstacle", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Ostacolo manuale X Y Z")

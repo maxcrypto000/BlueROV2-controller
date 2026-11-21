@@ -44,8 +44,47 @@ def generate_world_sdf(
 
     obstacle_sdf = ""
     if obstacle:
-        obstacle_sdf = f"""
-    <!-- Obstacle Pillar: Vertical Cylinder (Static, with collision and visual) -->
+        default_positions = [
+            (ox, oy, oz),
+            (ox + 0.8, oy - 0.7, oz),
+            (ox + 1.6, oy + 0.6, oz),
+            (ox + 2.4, oy - 0.5, oz),
+        ]
+        pillars_xml = []
+        for i, (px, py, pz) in enumerate(default_positions, 1):
+            p_name = f"obstacle_pillar_{i}"
+            pillars_xml.append(f"""
+    <!-- Obstacle Pillar {i}: Vertical Cylinder (Static, with collision and visual) -->
+    <model name="{p_name}">
+      <static>true</static>
+      <pose>{px:.3f} {py:.3f} {pz:.3f} 0 0 0</pose>
+      <link name="pillar_link">
+        <collision name="pillar_collision">
+          <geometry>
+            <cylinder>
+              <radius>{obs_r:.3f}</radius>
+              <length>{obs_h:.3f}</length>
+            </cylinder>
+          </geometry>
+        </collision>
+        <visual name="pillar_visual">
+          <geometry>
+            <cylinder>
+              <radius>{obs_r:.3f}</radius>
+              <length>{obs_h:.3f}</length>
+            </cylinder>
+          </geometry>
+          <material>
+            <ambient>0.85 0.15 0.15 1.0</ambient>
+            <diffuse>0.85 0.20 0.20 1.0</diffuse>
+            <specular>0.40 0.40 0.40 1.0</specular>
+          </material>
+        </visual>
+      </link>
+    </model>""")
+        # Backward compatibility alias for single-obstacle scripts
+        pillars_xml.append(f"""
+    <!-- Backward-compatible alias model for legacy single-pillar scripts -->
     <model name="obstacle_pillar">
       <static>true</static>
       <pose>{ox:.3f} {oy:.3f} {oz:.3f} 0 0 0</pose>
@@ -72,8 +111,8 @@ def generate_world_sdf(
           </material>
         </visual>
       </link>
-    </model>
-"""
+    </model>""")
+        obstacle_sdf = "\n".join(pillars_xml)
     sdf = f"""<?xml version="1.0" ?>
 <sdf version="1.6">
   <world name="ocean">

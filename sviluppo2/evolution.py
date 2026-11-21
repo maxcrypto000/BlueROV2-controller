@@ -186,8 +186,8 @@ def train_es(
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
     print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
     print(f"  * Total Epochs:       {num_epochs}")
-    print(f"  * Target Range:       R in [2.0m, 4.5m], Z in [-2.8m, -0.3m]")
-    print(f"  * Obstacle Pillar:    Cylinder at [1.8, 0.7], Radius 0.3m, Height 4.0m")
+    print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.3m]")
+    print(f"  * Obstacle Layout:    4 Slalom Pillars (Staged in transit corridor)")
     print(f"  * Telemetry Log:      {csv_log_path}")
     print(f"  * Best Model Path:    {best_model_path}")
     print("=" * 70 + "\n")
@@ -205,17 +205,18 @@ def train_es(
     for epoch in range(start_epoch, num_epochs + 1):
         epoch_t0 = time.time()
 
-        # Sample M deterministic scenarios (Target + Obstacle in cone) for this epoch (CRN)
+        # Sample M deterministic scenarios (Target + 4 Obstacles) for this epoch (CRN)
         epoch_scenarios = sample_epoch_scenarios(
             epoch=epoch,
             num_samples=mc_samples,
             base_seed=base_seed,
-            cone_angle_deg=30.0,
         )
 
         # Sample population
         candidates, epsilons = es.ask()
         fitnesses = np.zeros(len(candidates), dtype=np.float64)
+
+        print(f"\n--- Inizio Epoca {epoch:2d}/{num_epochs} ({len(candidates)} candidati x {mc_samples} scenari) ---", flush=True)
 
         for p, candidate_theta in enumerate(candidates):
             candidate_fits = []
@@ -223,7 +224,7 @@ def train_es(
                 res = runner.run_episode(
                     weights=candidate_theta,
                     target_pos=scen['target'],
-                    obstacle_pos=scen['obstacle'],
+                    obstacle_positions=scen['obstacles'],
                     max_duration=duration,
                     verbose=False,
                 )
@@ -231,6 +232,17 @@ def train_es(
 
             # Arithmetic mean over M Monte Carlo scenarios
             fitnesses[p] = float(np.mean(candidate_fits))
+
+            # Feedback visivo immediato al 1° candidato e poi ogni 4 candidati
+            if (p + 1) == 1 or (p + 1) % 4 == 0 or (p + 1) == len(candidates):
+                elapsed = time.time() - epoch_t0
+                best_parz = float(np.max(fitnesses[:p+1]))
+                mean_parz = float(np.mean(fitnesses[:p+1]))
+                print(
+                    f"  [Epoca {epoch:2d}/{num_epochs}] Progresso: {p+1:2d}/{len(candidates)} candidati | "
+                    f"Ultimo: {fitnesses[p]:+7.1f} | Migliore parz.: {best_parz:+7.1f} | Media parz.: {mean_parz:+7.1f} | {elapsed:5.1f}s",
+                    flush=True
+                )
 
         # Natural gradient update
         stats = es.tell(fitnesses, epsilons)
@@ -278,7 +290,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42, help="Base random seed for Monte Carlo generation (default 42)")
     parser.add_argument("--alpha", type=float, default=0.02, help="Learning rate (default 0.02)")
     parser.add_argument("--sigma", type=float, default=0.10, help="Exploration noise scale (default 0.10)")
-    parser.add_argument("--duration", type=float, default=15.0, help="Max rollout duration per episode in seconds")
+    parser.add_argument("--duration", type=float, default=25.0, help="Max rollout duration per episode in seconds")
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
     parser.add_argument("--checkpoint", type=str, default="", help="Checkpoint path to resume")

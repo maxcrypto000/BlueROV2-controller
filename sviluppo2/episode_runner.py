@@ -11,7 +11,7 @@ Minimal Viable Navigation Architecture:
 
 import time
 import subprocess
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Union, List
 import numpy as np
 import rclpy
 from visualization_msgs.msg import Marker
@@ -50,8 +50,25 @@ def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: floa
     return teleport_model("bluerov2", x, y, z, yaw)
 
 
-def teleport_obstacle(x: float, y: float, z: float = -2.0) -> bool:
-    return teleport_model("obstacle_pillar", x, y, z)
+def teleport_obstacle(x: float, y: float, z: float = -2.0, name: str = "obstacle_pillar_1") -> bool:
+    teleport_model("obstacle_pillar", x, y, z)
+    return teleport_model(name, x, y, z)
+
+
+def teleport_obstacles(obstacles: np.ndarray) -> bool:
+    """
+    Instantly teleports all 4 obstacle pillars in Gazebo Fortress (<10ms total).
+    """
+    success = True
+    obs_arr = np.asarray(obstacles, dtype=np.float64)
+    for i, obs in enumerate(obs_arr):
+        p_name = f"obstacle_pillar_{i+1}"
+        ok = teleport_model(p_name, float(obs[0]), float(obs[1]), float(obs[2]))
+        if i == 0:
+            teleport_model("obstacle_pillar", float(obs[0]), float(obs[1]), float(obs[2]))
+        if not ok:
+            success = False
+    return success
 
 
 def teleport_target(x: float, y: float, z: float) -> bool:
@@ -76,8 +93,14 @@ class EpisodeRunner(SensorNode):
         # Default target position in open water [X, Y, Z]
         self.target_world = np.array([3.5, 1.5, -1.5], dtype=np.float64)
 
-        # Default obstacle pillar position in open water [X, Y, Z]
-        self.obstacle_world = np.array([1.8, 0.7, -2.0], dtype=np.float64)
+        # Default 4 obstacle pillar positions in open water [X, Y, Z]
+        self.obstacles_world = np.array([
+            [1.0, 0.4, -2.0],
+            [1.8, -0.4, -2.0],
+            [2.6, 0.4, -2.0],
+            [3.4, -0.3, -2.0]
+        ], dtype=np.float64)
+        self.obstacle_world = self.obstacles_world[0]
 
         # 3D Target Marker publisher for RViz visualization
         self.marker_pub = self.create_publisher(Marker, '/bluerov2/target_marker', 10)
@@ -196,13 +219,14 @@ class EpisodeRunner(SensorNode):
         weights: Optional[np.ndarray] = None,
         target_pos: Optional[np.ndarray] = None,
         obstacle_pos: Optional[np.ndarray] = None,
-        max_duration: float = 15.0,
+        obstacle_positions: Optional[Union[np.ndarray, List]] = None,
+        max_duration: float = 25.0,
         control_freq: float = 10.0,
         target_threshold: float = 0.55,
         verbose: bool = True,
     ) -> Dict[str, Any]:
         """
-        Runs a 10 Hz closed-loop rollout towards target_pos with dynamic obstacle avoidance.
+        Runs a 10 Hz closed-loop rollout towards target_pos with multi-obstacle avoidance.
         """
         if weights is not None:
             self.nn.set_weights_flat(weights)
@@ -211,9 +235,22 @@ class EpisodeRunner(SensorNode):
             self.target_world = np.asarray(target_pos, dtype=np.float64)
             teleport_target(self.target_world[0], self.target_world[1], self.target_world[2])
 
-        if obstacle_pos is not None:
-            self.obstacle_world = np.asarray(obstacle_pos, dtype=np.float64)
-            teleport_obstacle(self.obstacle_world[0], self.obstacle_world[1], self.obstacle_world[2])
+        if obstacle_positions is not None:
+            self.obstacles_world = np.asarray(obstacle_positions, dtype=np.float64)
+            teleport_obstacles(self.obstacles_world)
+            self.obstacle_world = self.obstacles_world[0]
+        elif obstacle_pos is not None:
+            obs_in = np.asarray(obstacle_pos, dtype=np.float64)
+            if obs_in.ndim == 2:
+                self.obstacles_world = obs_in
+                teleport_obstacles(self.obstacles_world)
+                self.obstacle_world = self.obstacles_world[0]
+            else:
+                self.obstacles_world = np.array([obs_in], dtype=np.float64)
+                self.obstacle_world = self.obstacles_world[0]
+                teleport_obstacle(obs_in[0], obs_in[1], obs_in[2])
+                for j in range(2, 5):
+                    teleport_model(f"obstacle_pillar_{j}", 100.0, 100.0, -100.0)
 
         # 1. Reset robot to start position
         self.reset_robot(0.0, 0.0, -1.0, 0.0)
@@ -232,11 +269,11 @@ class EpisodeRunner(SensorNode):
         accumulated_progress = 0.0
         accumulated_proximity_penalty = 0.0
 
-        # Safety & danger boundaries around obstacle pillar
-        # Pillar radius = 0.30m, ROV radius ~ 0.25m -> Physical crash at ~0.50m
+        # Safety & danger boundaries around obstacle pillars (Nearest-Obstacle)
+        # Pillar radius = 0.30m, ROV radius ~ 0.25m -> Physical crash at ~0.30m margin
         danger_zone_radius = 1.00     # Outer boundary of repulsive potential field (meters)
         hard_collision_radius = 0.30  # Hard crash boundary
-        prev_pillar_dist = float(np.linalg.norm(self.pos_world[:2] - self.obstacle_world[:2]))
+        prev_pillar_dists = np.linalg.norm(self.pos_world[:2] - self.obstacles_world[:, :2], axis=1)
 
         dt = 1.0 / control_freq
         max_steps = int(max_duration * control_freq)
@@ -287,26 +324,29 @@ class EpisodeRunner(SensorNode):
                     self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
                 break
 
-            # Continuous Repulsive Potential Field (gradual obstacle proximity penalty)
-            pillar_dist = float(np.linalg.norm(self.pos_world[:2] - self.obstacle_world[:2]))
+            # Continuous Repulsive Potential Field (Nearest-Obstacle calculation)
+            pillar_dists = np.linalg.norm(self.pos_world[:2] - self.obstacles_world[:, :2], axis=1)
+            nearest_idx = int(np.argmin(pillar_dists))
+            pillar_dist = float(pillar_dists[nearest_idx])
+
             if pillar_dist < danger_zone_radius and curr_dist > 0.60:
-                # 1. Static penetration penalty: quadratic scale from 0.0 at danger_zone_radius (1.0m) to 1.0 at collision (0.50m)
+                # 1. Static penetration penalty: quadratic scale from 0.0 at danger_zone_radius (1.0m) to 1.0 at collision (0.30m)
                 penetration = min(1.0, max(0.0, (danger_zone_radius - pillar_dist) / (danger_zone_radius - hard_collision_radius)))
                 accumulated_proximity_penalty += 10.0 * (penetration ** 2)
 
-                # 2. Dynamic approach penalty: penalizes actively closing the distance to the obstacle
-                step_obs_closing = prev_pillar_dist - pillar_dist
+                # 2. Dynamic approach penalty: penalizes actively closing the distance to the nearest obstacle
+                step_obs_closing = prev_pillar_dists[nearest_idx] - pillar_dist
                 if step_obs_closing > 0.0:
                     accumulated_proximity_penalty += 100.0 * step_obs_closing
 
-            prev_pillar_dist = pillar_dist
+            prev_pillar_dists = pillar_dists.copy()
 
-            # Early exit: Collision detected via geometric pillar proximity (<0.50m) or Sonar (<0.40m) outside target arrival zone
+            # Early exit: Collision detected via geometric proximity to nearest pillar (<0.30m) or Sonar (<0.40m) outside target arrival zone
             if pillar_dist < hard_collision_radius or (self.collision_detected and curr_dist > 0.60):
                 collision_occurred = True
                 if verbose:
                     self.get_logger().warn(
-                        f'[COLLISION] Hit obstacle at step {step}! (Sonar: {self.collision_detected}, PillarDist: {pillar_dist:.2f}m)'
+                        f'[COLLISION] Hit obstacle #{nearest_idx+1} at step {step}! (Sonar: {self.collision_detected}, PillarDist: {pillar_dist:.2f}m)'
                     )
                 break
 
@@ -340,7 +380,7 @@ class EpisodeRunner(SensorNode):
                 self.get_logger().info(
                     f't={elapsed_sim:4.1f}s | Step {step:2d}/{max_steps} | '
                     f'Dist: {curr_dist:4.2f}m | MinDist: {min_dist:4.2f}m | '
-                    f'PillarDist: {pillar_dist:4.2f}m | '
+                    f'NearestObs: {pillar_dist:4.2f}m (#{nearest_idx+1}) | '
                     f'Reward: {accumulated_progress:+.1f} | ProxPen: {-accumulated_proximity_penalty:.1f} | '
                     f'Cmd: [{surge:+.2f}, {sway:+.2f}, {heave:+.2f}, {yaw:+.2f}]'
                 )
@@ -381,6 +421,7 @@ class EpisodeRunner(SensorNode):
         )
         fitness_dict['trajectory'] = np.array(trajectory)
         fitness_dict['commands'] = np.array(commands)
+        fitness_dict['obstacles_world'] = self.obstacles_world.copy()
         return fitness_dict
 
 
