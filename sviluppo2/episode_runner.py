@@ -50,7 +50,7 @@ def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: floa
     return teleport_model("bluerov2", x, y, z, yaw)
 
 
-def teleport_obstacle(x: float, y: float, z: float = -2.0, name: str = "obstacle_pillar_1") -> bool:
+def teleport_obstacle(x: float, y: float, z: float = -1.5, name: str = "obstacle_pillar_1") -> bool:
     teleport_model("obstacle_pillar", x, y, z)
     return teleport_model(name, x, y, z)
 
@@ -100,14 +100,14 @@ class EpisodeRunner(SensorNode):
         # Default target position in open water [X, Y, Z]
         self.target_world = np.array([3.5, 1.5, -1.5], dtype=np.float64)
 
-        # Default 3D Obstacle positions (up to 6 pillars)
+        # Default 3D Obstacle positions (up to 6 pillars, center Z=-1.5m, height=5.0m)
         self.obstacles_world = np.array([
-            [1.6, 0.0, -2.0],
-            [0.0, 1.8, -2.0],
-            [-1.6, 0.0, -2.0],
-            [0.0, -1.8, -2.0],
-            [1.8, 1.8, -2.0],
-            [-1.8, -1.8, -2.0]
+            [1.6, 0.0, -1.5],
+            [0.0, 1.8, -1.5],
+            [-1.6, 0.0, -1.5],
+            [0.0, -1.8, -1.5],
+            [1.8, 1.8, -1.5],
+            [-1.8, -1.8, -1.5]
         ], dtype=np.float64)
         self.obstacle_world = self.obstacles_world[0]
 
@@ -169,6 +169,7 @@ class EpisodeRunner(SensorNode):
         steps_taken: int,
         max_steps: int,
         collision: bool = False,
+        surface_breach: bool = False,
         total_energy: float = 0.0,
         accumulated_progress: Optional[float] = None,
         min_dist: Optional[float] = None,
@@ -186,15 +187,15 @@ class EpisodeRunner(SensorNode):
             progress_reward = 150.0 * (initial_dist - final_dist)
 
         # Target reach bonus (only awarded if reached safely without collision)
-        target_bonus = 1000.0 if (reached_target and not collision) else 0.0
+        target_bonus = 1000.0 if (reached_target and not collision and not surface_breach) else 0.0
 
         # Time bonus for quick arrival
-        time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if (reached_target and not collision) else 0.0
+        time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if (reached_target and not collision and not surface_breach) else 0.0
 
-        # Hard collision penalty
-        collision_penalty = -500.0 if collision else 0.0
+        # Hard collision / surface breach penalty
+        collision_penalty = -500.0 if (collision or surface_breach) else 0.0
 
-        # Gradual obstacle proximity penalty (continuous repulsive field)
+        # Gradual obstacle & surface proximity penalty (continuous repulsive field)
         prox_penalty = -abs(float(proximity_penalty))
 
         # Energy regularization
@@ -216,8 +217,9 @@ class EpisodeRunner(SensorNode):
             'min_dist': float(min_dist if min_dist is not None else final_dist),
             'final_dist': float(final_dist),
             'progress_m': float(initial_dist - final_dist),
-            'reached_target': bool(reached_target and not collision),
-            'collision': bool(collision),
+            'reached_target': bool(reached_target and not collision and not surface_breach),
+            'collision': bool(collision or surface_breach),
+            'surface_breach': bool(surface_breach),
             'steps_taken': int(steps_taken),
             'max_steps': int(max_steps),
             'total_energy': float(total_energy),
@@ -276,9 +278,14 @@ class EpisodeRunner(SensorNode):
 
         # Safety & danger boundaries around obstacle pillars (Nearest-Obstacle)
         # Pillar radius = 0.30m, ROV radius ~ 0.25m -> Physical crash at ~0.30m margin
-        danger_zone_radius = 1.00     # Outer boundary of repulsive potential field (meters)
+        danger_zone_radius = 0.70     # Outer boundary of repulsive potential field (meters)
         hard_collision_radius = 0.30  # Hard crash boundary
         prev_pillar_dists = np.linalg.norm(self.pos_world[:2] - self.obstacles_world[:, :2], axis=1)
+
+        # Water surface safety boundaries (Z axis, underwater is Z < 0)
+        surface_warning_z = -0.25     # Below this, no surface penalty
+        surface_breach_z = -0.05      # At or above this, hard failure (breach / cavitation)
+        surface_breach_occurred = False
 
         dt = 1.0 / control_freq
         max_steps = int(max_duration * control_freq)
@@ -335,16 +342,31 @@ class EpisodeRunner(SensorNode):
             pillar_dist = float(pillar_dists[nearest_idx])
 
             if pillar_dist < danger_zone_radius and curr_dist > 0.60:
-                # 1. Static penetration penalty: quadratic scale from 0.0 at danger_zone_radius (1.0m) to 1.0 at collision (0.30m)
+                # 1. Static penetration penalty: quadratic scale from 0.0 at danger_zone_radius (0.70m) to 1.0 at collision (0.30m)
                 penetration = min(1.0, max(0.0, (danger_zone_radius - pillar_dist) / (danger_zone_radius - hard_collision_radius)))
                 accumulated_proximity_penalty += 10.0 * (penetration ** 2)
 
                 # 2. Dynamic approach penalty: penalizes actively closing the distance to the nearest obstacle
                 step_obs_closing = prev_pillar_dists[nearest_idx] - pillar_dist
                 if step_obs_closing > 0.0:
-                    accumulated_proximity_penalty += 100.0 * step_obs_closing
+                    accumulated_proximity_penalty += 50.0 * step_obs_closing
 
             prev_pillar_dists = pillar_dists.copy()
+
+            # 3. Soft surface penalty: prevents skimming at water line (quadratic scale from -0.25m to -0.05m)
+            if self.pos_world[2] > surface_warning_z and curr_dist > 0.60:
+                surface_penetration = min(1.0, max(0.0, (self.pos_world[2] - surface_warning_z) / (surface_breach_z - surface_warning_z)))
+                accumulated_proximity_penalty += 15.0 * (surface_penetration ** 2)
+
+            # Early exit: Hard surface breach (cavitation / surface cheating prevention)
+            if self.pos_world[2] >= surface_breach_z:
+                collision_occurred = True
+                surface_breach_occurred = True
+                if verbose:
+                    self.get_logger().warn(
+                        f'[SURFACE BREACH] Breached water surface at step {step}! (Z: {self.pos_world[2]:.2f}m >= {surface_breach_z:.2f}m)'
+                    )
+                break
 
             # Early exit: Collision detected via geometric proximity to nearest pillar (<0.30m) or Sonar (<0.40m) outside target arrival zone
             if pillar_dist < hard_collision_radius or (self.collision_detected and curr_dist > 0.60):
@@ -419,6 +441,7 @@ class EpisodeRunner(SensorNode):
             steps_taken=step,
             max_steps=max_steps,
             collision=collision_occurred,
+            surface_breach=surface_breach_occurred,
             total_energy=total_energy,
             accumulated_progress=accumulated_progress,
             min_dist=min_dist,

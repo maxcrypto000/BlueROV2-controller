@@ -5,10 +5,11 @@ Environment and Target Sampling Utilities for BlueROV2 Monte Carlo Training.
 - Spherical target sampling in 3D open water:
   * Radial distance R in [3.0, 5.0] meters
   * Horizontal azimuth in [-pi, +pi] (full 360 degree coverage)
-  * Depth Z strictly underwater in [-2.8, -0.3] meters
+  * Depth Z strictly underwater in [-2.8, -0.5] meters
 - Dynamic 360-degree Obstacle Distribution:
   * Random number of obstacles N in [3, 6] per scenario
   * Distributed randomly in full 360 degrees within the sphere of radius R_target
+  * Cylinders emerge +1.0m above surface (Z in [-4.0, +1.0]m, center Z=-1.5m)
   * Rejection sampling guarantees:
     - Clearance from drone start: >= 0.85m
     - Clearance from target: >= 0.80m
@@ -27,7 +28,7 @@ def sample_scenario(
     min_dist: float = 3.0,
     max_dist: float = 5.0,
     z_min: float = -2.8,
-    z_max: float = -0.3,
+    z_max: float = -0.5,
     min_num_obstacles: int = 3,
     max_num_obstacles: int = 6,
     min_inter_obstacle_dist: float = 1.60,
@@ -65,7 +66,7 @@ def sample_scenario(
 
             ox = float(start_pos[0] + r_obs * np.cos(theta_obs))
             oy = float(start_pos[1] + r_obs * np.sin(theta_obs))
-            oz = -2.0  # Pillar center depth (cylinder length = 4.0m, spans Z in [-4.0, 0.0])
+            oz = -1.5  # Pillar center depth (cylinder length = 5.0m, spans Z in [-4.0, +1.0])
             cand = np.array([round(ox, 3), round(oy, 3), round(oz, 3)], dtype=np.float64)
 
             # Rejection checks:
@@ -90,7 +91,7 @@ def sample_scenario(
             cand = np.array([
                 round(float(start_pos[0] + fallback_r * np.cos(fallback_theta)), 3),
                 round(float(start_pos[1] + fallback_r * np.sin(fallback_theta)), 3),
-                -2.0
+                -1.5
             ], dtype=np.float64)
             pillars.append(cand)
 
@@ -112,6 +113,8 @@ def sample_epoch_scenarios(
     base_seed: int = 1000,
     min_dist: float = 3.0,
     max_dist: float = 5.0,
+    z_min: float = -2.8,
+    z_max: float = -0.5,
     min_num_obstacles: int = 3,
     max_num_obstacles: int = 6,
 ) -> List[Dict[str, Any]]:
@@ -121,7 +124,7 @@ def sample_epoch_scenarios(
     Ensures all candidates in the same generation face the exact same environments.
     """
     if num_samples <= 0:
-        return [sample_scenario(seed=base_seed, min_dist=min_dist, max_dist=max_dist)]
+        return [sample_scenario(seed=base_seed, min_dist=min_dist, max_dist=max_dist, z_min=z_min, z_max=z_max)]
 
     epoch_seed = int(base_seed + epoch * 37)
     rng = np.random.RandomState(epoch_seed)
@@ -130,6 +133,8 @@ def sample_epoch_scenarios(
             rng=rng,
             min_dist=min_dist,
             max_dist=max_dist,
+            z_min=z_min,
+            z_max=z_max,
             min_num_obstacles=min_num_obstacles,
             max_num_obstacles=max_num_obstacles,
         )

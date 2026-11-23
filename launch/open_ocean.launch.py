@@ -22,9 +22,9 @@ sl.declare_arg('target_z', default_value='-1.5', description='Target Z coordinat
 sl.declare_arg('obstacle', default_value=True, description='Spawn obstacle pillar')
 sl.declare_arg('obs_x', default_value='1.8', description='Obstacle X coordinate')
 sl.declare_arg('obs_y', default_value='0.7', description='Obstacle Y coordinate')
-sl.declare_arg('obs_z', default_value='-2.0', description='Obstacle Z coordinate')
+sl.declare_arg('obs_z', default_value='-1.5', description='Obstacle Z coordinate')
 sl.declare_arg('obs_r', default_value='0.3', description='Obstacle radius')
-sl.declare_arg('obs_h', default_value='4.0', description='Obstacle height')
+sl.declare_arg('obs_h', default_value='5.0', description='Obstacle height (emerges +1.0m above surface)')
 sl.declare_arg('render_engine', default_value='ogre2', description='Rendering engine (ogre2 for GPU/EGL or ogre)')
 
 
@@ -32,9 +32,9 @@ def generate_world_sdf(
     output_path: str,
     target_pos=(3.5, 1.5, -1.5),
     obstacle: bool = True,
-    obs_pos=(1.8, 0.7, -2.0),
+    obs_pos=(1.8, 0.7, -1.5),
     obs_r: float = 0.3,
-    obs_h: float = 4.0,
+    obs_h: float = 5.0,
     rtf: float = 0.0,
     step_size: float = 0.02,
     render_engine: str = 'ogre2',

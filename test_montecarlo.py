@@ -26,11 +26,11 @@ def test_montecarlo():
         target = scenario['target']
         dist_xy = np.linalg.norm(target[:2] - start[:2])
         assert 2.95 <= dist_xy <= 5.05, f"Dist XY out of bounds: {dist_xy:.2f}m"
-        assert -2.85 <= target[2] <= -0.25, f"Depth Z out of bounds: {target[2]:.2f}m"
+        assert -2.85 <= target[2] <= -0.45, f"Depth Z out of bounds: {target[2]:.2f}m"
 
     print("[PASS] 500/500 scenari casuali rispettano rigorosamente i vincoli sferici e di profondità:")
     print("       - Distanza 3D: r in [3.0m, 5.0m]")
-    print("       - Quota:       Z in [-2.8m, -0.3m] (sempre sott'acqua)")
+    print("       - Quota:       Z in [-2.8m, -0.5m] (sempre sott'acqua)")
 
     # Test 2: Common Random Numbers (CRN) determinism
     scenarios_gen1_a = sample_epoch_scenarios(epoch=1, num_samples=3, base_seed=42)

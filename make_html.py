@@ -144,9 +144,9 @@ html_template = """<!DOCTYPE html>
         startMarker.position.set(0, -1.0, 0);
         scene.add(startMarker);
 
-        // Obstacle Pillars (Vertical Cylinders: Radius 0.3m, Height 4.0m)
+        // Obstacle Pillars (Vertical Cylinders: Radius 0.3m, Height 5.0m, emerging +1.0m above surface)
         const obstaclesList = __OBSTACLES_LIST__;
-        const obsGeo = new THREE.CylinderGeometry(0.3, 0.3, 4.0, 32);
+        const obsGeo = new THREE.CylinderGeometry(0.3, 0.3, 5.0, 32);
         const obsMat = new THREE.MeshPhongMaterial({ color: 0xee2222, specular: 0x555555, shininess: 40 });
         obstaclesList.forEach((coord, i) => {
             const obstacleMesh = new THREE.Mesh(obsGeo, obsMat);

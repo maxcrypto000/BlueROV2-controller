@@ -37,7 +37,7 @@ def test_geometric_constraints(num_trials: int = 500) -> bool:
 
         # 1. Target distance & depth
         assert 2.99 <= r_t <= 5.01, f"Trial {i}: r_target out of range: {r_t}"
-        assert -2.81 <= target[2] <= -0.29, f"Trial {i}: target Z out of range: {target[2]}"
+        assert -2.81 <= target[2] <= -0.49, f"Trial {i}: target Z out of range: {target[2]}"
 
         # 2. Check each pillar clearances
         for idx, obs in enumerate(obstacles):
@@ -53,7 +53,7 @@ def test_geometric_constraints(num_trials: int = 500) -> bool:
                 assert d_inter >= 1.59, f"Trial {i}: Pilastri {j} e {k} troppo vicini ({d_inter:.2f}m < 1.60m)"
 
     print(f"[PASS] {num_trials}/{num_trials} scenari casuali rispettano rigorosamente le specifiche:")
-    print(f"       - Target: R in [3.0m, 5.0m], Quota Z in [-2.8m, -0.3m] a 360°")
+    print(f"       - Target: R in [3.0m, 5.0m], Quota Z in [-2.8m, -0.5m] a 360°")
     print(f"       - Numero di ostacoli casuale: N in [3, 6] distribuiti a 360°")
     print(f"       - Clearances garantite: drone >= 0.85m, target >= 0.80m, inter-pilastro >= 1.60m (gap libero >= 1.0m)")
 

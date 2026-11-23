@@ -99,6 +99,15 @@ def test_episode_runner():
     assert fit_prox['proximity_penalty'] == -45.0, f"Proximity penalty mismatch: {fit_prox['proximity_penalty']}"
     assert np.isclose(fit_prox['total_fitness'], fit_clean['total_fitness'] - 45.0), "Proximity penalty not subtracted correctly"
     print(f'[PASS] Fitness penalty logic verified: Clean = {fit_clean["total_fitness"]:+.1f}, Crash = {fit_crash["total_fitness"]:+.1f}, ProximityPen = {fit_prox["proximity_penalty"]:+.1f}')
+
+    # Test 7: Surface breach handling
+    fit_breach = node.compute_fitness(initial_dist=4.0, final_dist=0.2, reached_target=True, steps_taken=30, max_steps=100, surface_breach=True)
+    assert fit_breach['surface_breach'] is True, "Surface breach not flagged"
+    assert fit_breach['collision'] is True, "Surface breach should be flagged as collision"
+    assert fit_breach['collision_penalty'] <= -300.0, "Surface breach collision penalty not applied"
+    assert not fit_breach['reached_target'], "Target bonus should not be awarded on surface breach"
+    print('[PASS] Surface breach penalty (-500) and target bonus denial validated')
+
     print('================ ALL EPISODE RUNNER TESTS PASSED! ================\n')
 
     node.destroy_node()

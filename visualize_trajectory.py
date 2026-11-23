@@ -104,9 +104,9 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     zs = target[2] + threshold * np.outer(np.ones(np.size(u)), np.cos(v))
     ax3d.plot_wireframe(xs, ys, zs, color='green', alpha=0.35, linewidth=0.8, label=f'Target Sphere (r={threshold}m)')
 
-    # Obstacle Pillars (Vertical Cylinders: Radius=0.3m, Z in [-3.5, 0.0])
+    # Obstacle Pillars (Vertical Cylinders: Radius=0.3m, Z in [-3.5, +1.0] emerging above surface)
     obs_r = 0.3
-    z_cyl = np.linspace(-3.5, 0.0, 15)
+    z_cyl = np.linspace(-3.5, 1.0, 20)
     theta_cyl = np.linspace(0, 2 * np.pi, 20)
     theta_grid, z_grid = np.meshgrid(theta_cyl, z_cyl)
     for i, obs in enumerate(obstacles):
@@ -115,7 +115,9 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
         y_grid = oy + obs_r * np.sin(theta_grid)
         ax3d.plot_surface(x_grid, y_grid, z_grid, color='crimson', alpha=0.45)
         lbl = f'Pilastri Ostacolo (r={obs_r}m)' if i == 0 else ""
-        ax3d.plot(ox + obs_r * np.cos(theta_cyl), oy + obs_r * np.sin(theta_cyl), 0.0, color='darkred', linewidth=1.5, label=lbl)
+        ax3d.plot(ox + obs_r * np.cos(theta_cyl), oy + obs_r * np.sin(theta_cyl), 1.0, color='darkred', linewidth=1.5, label=lbl)
+        # Line at water surface level
+        ax3d.plot(ox + obs_r * np.cos(theta_cyl), oy + obs_r * np.sin(theta_cyl), 0.0, color='darkred', linestyle='--', linewidth=0.8)
 
     # Water Surface Reference (Z = 0)
     x_range = np.linspace(min(min(x_pts), start[0], target[0]) - 0.5, max(max(x_pts), start[0], target[0]) + 0.5, 5)
