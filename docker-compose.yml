@@ -22,7 +22,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=false
+    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=false num_arenas:=4 camera:=false
 
   # ============================================================================
   # 1B. SIMULATION GUI: Simulatore Gazebo 3D Visivo (Finestra su Desktop Remoto)
@@ -48,7 +48,7 @@ services:
       - ./:/ros2_ws/src/sviluppo2
       - /tmp/.X11-unix:/tmp/.X11-unix
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0
+    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=true
 
   # ============================================================================
   # 2. EVOLUTION: Algoritmo Evolution Strategy (Addestramento neurale)
@@ -70,7 +70,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 32 --mc-samples 4 --duration 20.0
+    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 32 --mc-samples 4 --duration 20.0 --num-arenas 4
 
   # ============================================================================
   # 3. EVALUATE: Valutazione del miglior modello (genera eval_trajectory.csv/png)

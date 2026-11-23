@@ -130,6 +130,73 @@ sviluppo2/
 | **Step 2** | Pipeline sensoriale (Sonar 360° + Visione Sliding Window) | ✅ Completato |
 | **Step 3** | Interfaccia comandi moto (Wrench 4-DOF $\to$ `thruster_manager`) | ✅ Completato |
 | **Step 4A** | Rete Neurale MLP ($820 \to 64 \to 4$) in NumPy puro | ✅ Completato |
-| **Step 4B** | Algoritmo di Evolution Strategy (OpenAI-ES) | 🔄 In partenza |
-| **Step 5** | Automazione Reset Episodi e Gazebo Headless | ⏳ Pianificato |
-| **Step 6** | Loop di Addestramento e Validazione Finale 3D | ⏳ Pianificato |
+| **Step 4B** | Algoritmo di Evolution Strategy (OpenAI-ES) & Riduzione Snella ($53 \to 32 \to 4$) | ✅ Completato |
+| **Step 5** | Automazione Reset Episodi, Container Docker & Gazebo Headless | ✅ Completato |
+| **Step 6** | Ambiente Dinamico 360° (3–6 Pilastri Emergenti) + Barriera Superficie | ✅ Completato |
+| **Step 7** | Parallelizzazione Multi-Arena ($K=4$ Arene simultanee su branch `multi-arena`) | ✅ Completato |
+
+---
+
+## 8. Evoluzione dell'Ambiente e Mitigazione del *Reward Hacking*
+
+Durante la fase sperimentale su Intel NUC si è passati dall'architettura visiva completa (`820` input) a una **rete neurale snella orientata al Sonar (`53` $\to$ `32` $\to$ `4`, $1.860$ parametri)**, riducendo drasticamente lo spazio di ricerca dell'Evolution Strategy (`pop_size` $= 24 \div 32$, campioni Monte Carlo deterministici tramite *Common Random Numbers*).
+
+### A. Ambiente Multi-Ostacolo a 360° (3–6 Pilastri)
+Per evitare scorciatoie esterne osservate con i 4 pilastri in linea ("slalom aggirato dall'esterno"):
+- **Campionamento Target**: sfera subacquea a $360^\circ$, distanza radiale $R \in [3.0, 5.0]\text{ m}$, profondità $Z \in [-2.8, -0.5]\text{ m}$.
+- **Ostacoli Dinamici**: numero casuale $N \in [3, 6]$ di cilindri ($r = 0.30\text{ m}$) posizionati attorno all'origine entro $0.95 \cdot R_{\text{target}}$.
+- **Clearances garantite via Rejection Sampling** ([environment.py](sviluppo2/environment.py)):
+  - Distanza dalla partenza: $\ge 0.85\,\text{m}$.
+  - Distanza dal target: $\ge 0.80\,\text{m}$.
+  - Distanza centro-centro tra pilastri: $\ge 1.60\,\text{m}$ (poiché il BlueROV2 ha larghezza $\approx 0.34\,\text{m}$ e i pilastri raggio $0.30\,\text{m}$, garantisce sempre un **varco navigabile libero $\ge 1.00\,\text{m}$**).
+- I pilastri inutilizzati ($6 - N$) vengono teletrasportati negli abissi a $Z = -100\,\text{m}$ per azzerare collisioni e riflessi sonar.
+
+### B. Analisi e Correzione della Fuga in Superficie (*Reward Hacking*)
+Dai test su NUC con 3–6 pilastri fitti, l'algoritmo evolutivo aveva scoperto una scappatoia: spingere l'heave al massimo verso l'alto (`+1.0`) per galleggiare a pelo d'acqua ($Z \approx -0.01\,\text{m}$), rendendo cieco il sonar planare sopra i pilastri e accumulando comunque reward di avvicinamento orizzontale senza mai schiantarsi.
+
+Per chiudere definitivamente questa scappatoia e prevenire la cavitazione delle eliche ([episode_runner.py](sviluppo2/episode_runner.py) e [open_ocean.launch.py](launch/open_ocean.launch.py)):
+1. **Barriera di Superficie Software**:
+   - **Fascia di allerta ($Z > -0.25\,\text{m}$)**: penalità repulsiva quadratica continua (fino a $+15.0$ per step).
+   - **Hard Surface Breach ($Z \ge -0.05\,\text{m}$)**: interruzione immediata dell'episodio con penalità di collisione ($-500.0$) e blocco di ogni bonus di arrivo.
+2. **Pilastri Emergenti ($+1.0\,\text{m}$ sopra l'acqua)**: altezza dei cilindri aumentata da $4.0\,\text{m}$ a $5.0\,\text{m}$ (centro a $Z = -1.5\,\text{m}$, estensione $Z \in [-4.0, +1.0]\text{ m}$), trasformandoli in barriere fisiche non scavalcabili.
+3. **Ribilanciamento del Campo Repulsivo**: con interasse minimo tra pilastri pari a $1.60\,\text{m}$ (punto medio a $0.80\,\text{m}$), `danger_zone_radius` è stato calibrato a **$0.70\,\text{m}$** (creando un corridoio centrale a penalità zero largo $\approx 20\,\text{cm}$) e il guadagno di avvicinamento dinamico (`step_obs_closing`) è stato ridotto da $100.0$ a **$50.0$** per evitare l'effetto di *reward drowning* rispetto al progresso verso il target.
+
+---
+
+## 9. Architettura Parallela Multi-Arena (Branch `multi-arena`)
+
+### A. Motivazione Prestazionale
+Nell'addestramento sequenziale su NUC (con `--pop-size 32 --mc-samples 4`, cioè $128$ episodi da $20\text{ s}$ per epoca $= 2.560\text{ s}$ simulati), un singolo rollout per volta rappresentava il principale collo di bottiglia. Inoltre, la telecamera di bordo (`160x100 @ 10 Hz`, `<always_on>1</always_on>`) continuava a essere renderizzata internamente da OGRE2 anche se la rete a `53` ingressi non legge pixel.
+
+### B. Topologia delle 4 Arene e Isolamento dei Namespace
+In [open_ocean.launch.py](launch/open_ocean.launch.py) e `get_arena_configs` ([environment.py](sviluppo2/environment.py)):
+- **Spaziatura**: $K = 4$ arene disposte lungo l'asse $+X$ ogni **$50.0\text{ m}$** (`[0, 0]`, `[50, 0]`, `[100, 0]`, `[150, 0]`), con piano acqua espanso a $500 \times 500\text{ m}$. Poiché il sonar ha portata massima $20.0\text{ m}$ e il bersaglio è entro $5.0\text{ m}$, le arene sono fisicamente e acusticamente isolate.
+- **Namespace e Pilastri**:
+  - Modalità `num_arenas:=1` (default, 100% retrocompatibile per `evaluate_model.py` e `simulation_gui`): robot `bluerov2`, pilastri `obstacle_pillar_1..6`.
+  - Modalità `num_arenas:=4`: robot `bluerov2_1` ... `bluerov2_4` e 24 pilastri `arena{1..4}_obstacle_pillar_{1..6}`.
+- **Override dinamico di `thruster_manager`**: poiché `bluerov2_control/config/thruster_manager.yaml` ha la chiave radice `/bluerov2/thruster_manager` hardcodata, il launch file inietta i parametri espliciti (`control_frame: '{ns}/base_link'`, parametri `tam.*`, `use_sim_time: True`) dentro ogni gruppo namespace `bluerov2_{i}`.
+
+### C. Coordinamento Batch su Nodo Unico e Gestione Telecamera
+- **`MultiArenaRunner`** ([multi_arena_runner.py](sviluppo2/multi_arena_runner.py)): un **singolo nodo ROS 2** (`use_sim_time=True`) gestisce `K` `ArenaSlot` indipendenti. Ogni slot sottrae automaticamente l'offset della propria arena dalle coordinate `/odom` globali, lavorando in un sistema di riferimento locale centrato in `[0, 0, -1]`.
+- **Strategia a Doppio Loop** ([evolution.py](sviluppo2/evolution.py)):
+  1. *Loop esterno sugli scenari Monte Carlo*: i $24$ pilastri vengono teletrasportati in parallelo (`teleport_models_batch`) **una sola volta per scenario** su tutte le 4 arene.
+  2. *Loop interno a batch di 4 candidati*: ad ogni tick a $10\text{ Hz}$ sincronizzato sul `/clock` condiviso, il nodo legge i sensori e calcola le azioni per tutti i 4 robot in parallelo. I robot che terminano anticipatamente (target raggiunto, collisione o *surface breach*) azzerano i motori e attendono la chiusura del batch (chiusura immediata quando tutti e 4 hanno finito).
+- **Fotocamera Modulare (pronta per la futura visione)**:
+  - Nel [Dockerfile](Dockerfile) una patch `sed` mirata imposta `<always_on>0</always_on>` **esclusivamente** sul blocco `<sensor name="camera">` di `sensors.xacro` (lasciando intatti IMU e sonar).
+  - In [docker-compose.yml](docker-compose.yml): `simulation` avvia `num_arenas:=4 camera:=false` (zero render video sprecati in training sonar) insieme a `evolution` con `--num-arenas 4`; `simulation_gui` mantiene `num_arenas:=1 camera:=true` così la telecamera resta immediatamente utilizzabile per debug visivo e futuri addestramenti multimodali (`820` input).
+
+### D. Comandi Operativi sul NUC (Branch `multi-arena`)
+1. Alla prima esecuzione (per applicare la patch `<always_on>0</always_on>` della telecamera nell'immagine):
+   ```bash
+   docker compose build
+   ```
+2. Avvio addestramento parallelo a 4 arene:
+   ```bash
+   docker compose down
+   docker compose up -d simulation
+   docker compose up evolution
+   ```
+3. Valutazione modello addestrato (da eseguire in single-arena con `evaluate` o dopo aver avviato con `num_arenas:=1`, oppure caricando `best_model.npy` sul branch `main`):
+   ```bash
+   docker compose run --rm evaluate
+   ```

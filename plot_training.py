@@ -11,6 +11,18 @@ import numpy as np
 import pandas as pd
 
 
+def format_duration(seconds: float) -> str:
+    """Formats seconds into a human-readable Hh Mm Ss string."""
+    total_s = max(0, int(round(seconds)))
+    hours, rem = divmod(total_s, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {mins:02d}m {secs:02d}s"
+    if mins > 0:
+        return f"{mins}m {secs:02d}s"
+    return f"{secs}s"
+
+
 def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "training_curves.png", show: bool = False):
     if not os.path.exists(csv_path):
         print(f"[ERROR] CSV log file not found: {csv_path}")
@@ -50,18 +62,21 @@ def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "trainin
     ax2.set_title('Parameter Annealing (Exploration vs Exploitation)', fontsize=11)
 
     # Panel 3: Execution Time
-    ax3.bar(epochs, df['DurationSec'].values, color='#17becf', alpha=0.6, width=0.7, label='Wall-Clock Time (s)')
-    mean_duration = float(np.mean(df['DurationSec'].values))
-    ax3.axhline(mean_duration, color='#e377c2', linestyle='--', linewidth=1.5, label=f'Mean Time: {mean_duration:.1f}s/epoch')
+    durations = df['DurationSec'].values
+    ax3.bar(epochs, durations, color='#17becf', alpha=0.6, width=0.7, label='Wall-Clock Time (s)')
+    mean_duration = float(np.mean(durations))
+    total_duration = float(np.sum(durations))
+    total_fmt = format_duration(total_duration)
+    ax3.axhline(mean_duration, color='#e377c2', linestyle='--', linewidth=1.5, label=f'Mean: {mean_duration:.1f}s/epoch | Total: {total_fmt}')
     ax3.set_xlabel('Generation / Epoch', fontsize=11, fontweight='bold')
     ax3.set_ylabel('Duration (seconds)', fontsize=11, fontweight='bold')
-    ax3.set_title('Computational Telemetry (Execution Time per Generation)', fontsize=11)
+    ax3.set_title(f'Computational Telemetry — Total Training Time: {total_fmt} ({total_duration:.1f}s)', fontsize=11)
     ax3.grid(True, linestyle='--', alpha=0.6)
     ax3.legend(loc='upper right', framealpha=0.9)
 
     plt.tight_layout(rect=[0, 0.02, 1, 0.94])
     plt.savefig(save_path, dpi=300)
-    print(f"[SUCCESS] Telemetry graph saved to: {save_path}")
+    print(f"[SUCCESS] Telemetry graph saved to: {save_path} (Total Training Time: {total_fmt})")
 
     if show:
         plt.show()

@@ -21,6 +21,31 @@ from typing import Dict, Any, List, Optional
 import numpy as np
 
 
+def get_arena_configs(num_arenas: int = 1, spacing: float = 50.0) -> List[Dict[str, Any]]:
+    """
+    Returns spatial and ROS namespace configuration for 1 or N parallel arenas.
+    When num_arenas <= 1, keeps exact legacy naming ('bluerov2', 'obstacle_pillar') at origin (0, 0).
+    When num_arenas > 1, distributes arenas along +X spaced by `spacing` meters (>2x sonar range_max).
+    """
+    if num_arenas <= 1:
+        return [{
+            'index': 0,
+            'namespace': 'bluerov2',
+            'origin': (0.0, 0.0),
+            'pillar_prefix': 'obstacle_pillar',
+        }]
+
+    configs: List[Dict[str, Any]] = []
+    for i in range(1, num_arenas + 1):
+        configs.append({
+            'index': i - 1,
+            'namespace': f'bluerov2_{i}',
+            'origin': (float((i - 1) * spacing), 0.0),
+            'pillar_prefix': f'arena{i}_obstacle_pillar',
+        })
+    return configs
+
+
 def sample_scenario(
     rng: Optional[np.random.RandomState] = None,
     seed: Optional[int] = None,

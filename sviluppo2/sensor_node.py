@@ -11,6 +11,7 @@ Centralized perception module handling:
 
 from collections import deque
 import math
+from typing import Tuple
 import cv2
 from cv_bridge import CvBridge
 from nav_msgs.msg import Odometry
@@ -18,6 +19,83 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image, LaserScan
+
+
+def process_sonar_scan(
+    raw_ranges,
+    range_min: float,
+    range_max: float,
+    target_rays: int = 45,
+    default_range_max: float = 20.0,
+    collision_threshold: float = 0.4,
+    self_bracket_margin: float = 0.03,
+) -> Tuple[np.ndarray, bool]:
+    """
+    Cleans raw 360-degree LaserScan ranges, applies self-reflection deadband and
+    max-pooling down to `target_rays` proximity features in [0.0, 1.0].
+    """
+    num_raw = len(raw_ranges)
+    eff_max = range_max if range_max > 0.0 else default_range_max
+
+    cleaned = []
+    collision = False
+    for r in raw_ranges:
+        if math.isnan(r) or math.isinf(r) or r >= eff_max:
+            cleaned.append(0.0)
+        elif r <= (range_min + self_bracket_margin):
+            cleaned.append(0.0)
+        else:
+            proximity = 1.0 - (r / eff_max)
+            cleaned.append(proximity)
+            if r < collision_threshold:
+                collision = True
+
+    cleaned_arr = np.array(cleaned, dtype=np.float32)
+
+    if num_raw >= target_rays and target_rays > 0:
+        bin_size = num_raw // target_rays
+        pooled = [np.max(cleaned_arr[i * bin_size : (i + 1) * bin_size]) for i in range(target_rays)]
+        sonar_normalized = np.array(pooled, dtype=np.float32)
+    else:
+        sonar_normalized = cleaned_arr
+
+    return sonar_normalized, collision
+
+
+def build_nav_observation(
+    pos_local: np.ndarray,
+    quat_world: np.ndarray,
+    linear_vel_body: np.ndarray,
+    angular_vel_z: float,
+    target_local: np.ndarray,
+    target_ref_range: float = 5.0,
+) -> np.ndarray:
+    """
+    Builds the compact 8-dimensional navigation observation vector in robot body frame.
+    """
+    delta_world = np.asarray(target_local, dtype=np.float64) - pos_local
+    dist = float(np.linalg.norm(delta_world))
+
+    R = quat_to_rot_matrix(
+        float(quat_world[0]), float(quat_world[1]), float(quat_world[2]), float(quat_world[3])
+    )
+    delta_body = R.T @ delta_world
+
+    if dist > 1e-4:
+        target_dir = delta_body / dist
+    else:
+        target_dir = np.zeros(3, dtype=np.float64)
+
+    norm_dist = np.array([np.clip(dist / target_ref_range, 0.0, 1.0)], dtype=np.float64)
+
+    kinematics = np.array([
+        np.clip(linear_vel_body[0] / 1.5, -1.0, 1.0),
+        np.clip(linear_vel_body[1] / 1.5, -1.0, 1.0),
+        np.clip(linear_vel_body[2] / 1.5, -1.0, 1.0),
+        np.clip(angular_vel_z / 1.0, -1.0, 1.0),
+    ], dtype=np.float64)
+
+    return np.concatenate([target_dir, norm_dist, kinematics]).astype(np.float64)
 
 
 def quat_to_rot_matrix(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
@@ -46,9 +124,19 @@ class SensorNode(Node):
     Authoritative ROS 2 perception node and base class for sensor acquisition.
     """
 
-    def __init__(self, node_name: str = 'sensor_node', use_sim_time: bool = True):
+    def __init__(
+        self,
+        node_name: str = 'sensor_node',
+        use_sim_time: bool = True,
+        namespace: str = 'bluerov2',
+        arena_origin: Tuple[float, float] = (0.0, 0.0),
+        subscribe_camera: bool = True,
+    ):
         overrides = [rclpy.parameter.Parameter('use_sim_time', rclpy.parameter.Parameter.Type.BOOL, use_sim_time)]
         super().__init__(node_name, parameter_overrides=overrides)
+
+        self.namespace = namespace.strip('/')
+        self.arena_origin = np.array([float(arena_origin[0]), float(arena_origin[1]), 0.0], dtype=np.float64)
 
         # Sonar constants
         self.target_sonar_rays = 45
@@ -70,7 +158,7 @@ class SensorNode(Node):
         self.frame_buffer = deque(maxlen=self.window_size)
         self.collision_detected = False
 
-        # Odometry state
+        # Odometry state (stored in local arena coordinates)
         self.pos_world = np.array([0.0, 0.0, -1.0], dtype=np.float64)
         self.quat_world = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         self.linear_vel_body = np.zeros(3, dtype=np.float64)
@@ -81,10 +169,13 @@ class SensorNode(Node):
         self.has_image = False
         self.has_odom = False
 
-        # Subscriptions
-        self.sonar_sub = self.create_subscription(LaserScan, '/bluerov2/sonar', self.sonar_callback, 10)
-        self.image_sub = self.create_subscription(Image, '/bluerov2/image', self.image_callback, 10)
-        self.odom_sub = self.create_subscription(Odometry, '/bluerov2/odom', self.odom_callback, 10)
+        # Subscriptions (namespaced)
+        self.sonar_sub = self.create_subscription(LaserScan, f'/{self.namespace}/sonar', self.sonar_callback, 10)
+        if subscribe_camera:
+            self.image_sub = self.create_subscription(Image, f'/{self.namespace}/image', self.image_callback, 10)
+        else:
+            self.image_sub = None
+        self.odom_sub = self.create_subscription(Odometry, f'/{self.namespace}/odom', self.odom_callback, 10)
 
         # Diagnostic timer (only active if instantiated directly as sensor_node)
         if node_name == 'sensor_node':
@@ -92,40 +183,14 @@ class SensorNode(Node):
             self.get_logger().info('=== [SensorNode] Perception Node Running ===')
 
     def sonar_callback(self, msg: LaserScan):
-        raw_ranges = msg.ranges
-        num_raw = len(raw_ranges)
-        range_max = msg.range_max if msg.range_max > 0.0 else self.default_range_max
-        range_min = msg.range_min
-
-        cleaned = []
-        collision = False
-        # Self-reflection deadband: rays <= range_min + 0.03m graze the robot mount/bracket
-        self_bracket_margin = 0.03
-        for r in raw_ranges:
-            if math.isnan(r) or math.isinf(r) or r >= range_max:
-                # Open water / no obstacle in range -> 0.0 proximity
-                cleaned.append(0.0)
-            elif r <= (range_min + self_bracket_margin):
-                # Self-reflection on sensor chassis / bracket -> ignore
-                cleaned.append(0.0)
-            else:
-                # Proximity in (0.0, 1.0]: 1.0 is touching, 0.0 is at range_max
-                proximity = 1.0 - (r / range_max)
-                cleaned.append(proximity)
-                if r < self.collision_threshold:
-                    collision = True
-
-        cleaned_arr = np.array(cleaned, dtype=np.float32)
-
-        # Max-pooling down to 45 rays: the closest obstacle in each bin has the MAXIMUM proximity
-        if num_raw >= self.target_sonar_rays:
-            bin_size = num_raw // self.target_sonar_rays
-            pooled = [np.max(cleaned_arr[i * bin_size : (i + 1) * bin_size]) for i in range(self.target_sonar_rays)]
-            self.sonar_normalized = np.array(pooled, dtype=np.float32)
-        else:
-            self.sonar_normalized = cleaned_arr
-
-        self.collision_detected = collision
+        self.sonar_normalized, self.collision_detected = process_sonar_scan(
+            raw_ranges=msg.ranges,
+            range_min=msg.range_min,
+            range_max=msg.range_max,
+            target_rays=self.target_sonar_rays,
+            default_range_max=self.default_range_max,
+            collision_threshold=self.collision_threshold,
+        )
         self.has_sonar = True
 
     def image_callback(self, msg: Image):
@@ -146,7 +211,7 @@ class SensorNode(Node):
 
     def odom_callback(self, msg: Odometry):
         pos = msg.pose.pose.position
-        self.pos_world = np.array([pos.x, pos.y, pos.z], dtype=np.float64)
+        self.pos_world = np.array([pos.x, pos.y, pos.z], dtype=np.float64) - self.arena_origin
 
         quat = msg.pose.pose.orientation
         self.quat_world = np.array([quat.x, quat.y, quat.z, quat.w], dtype=np.float64)
@@ -216,29 +281,14 @@ class SensorNode(Node):
         3. Kinematic velocities in body frame (4 dims, in [-1.0, +1.0]):
            - v_x, v_y, v_z, omega_z
         """
-        delta_world = np.asarray(target_world, dtype=np.float64) - self.pos_world
-        dist = float(np.linalg.norm(delta_world))
-
-        R = quat_to_rot_matrix(
-            self.quat_world[0], self.quat_world[1], self.quat_world[2], self.quat_world[3]
+        return build_nav_observation(
+            pos_local=self.pos_world,
+            quat_world=self.quat_world,
+            linear_vel_body=self.linear_vel_body,
+            angular_vel_z=self.angular_vel_z,
+            target_local=target_world,
+            target_ref_range=self.target_ref_range,
         )
-        delta_body = R.T @ delta_world
-
-        if dist > 1e-4:
-            target_dir = delta_body / dist
-        else:
-            target_dir = np.zeros(3, dtype=np.float64)
-
-        norm_dist = np.array([np.clip(dist / self.target_ref_range, 0.0, 1.0)], dtype=np.float64)
-
-        kinematics = np.array([
-            np.clip(self.linear_vel_body[0] / 1.5, -1.0, 1.0),
-            np.clip(self.linear_vel_body[1] / 1.5, -1.0, 1.0),
-            np.clip(self.linear_vel_body[2] / 1.5, -1.0, 1.0),
-            np.clip(self.angular_vel_z / 1.0, -1.0, 1.0),
-        ], dtype=np.float64)
-
-        return np.concatenate([target_dir, norm_dist, kinematics]).astype(np.float64)
 
     def get_sonar_nav_observation(self, target_world: np.ndarray) -> np.ndarray:
         """

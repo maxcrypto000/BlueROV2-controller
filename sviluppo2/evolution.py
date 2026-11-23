@@ -147,6 +147,17 @@ class EvolutionStrategy:
             self.generation = 0
 
 
+def _format_duration(seconds: float) -> str:
+    total_s = max(0, int(round(seconds)))
+    hours, rem = divmod(total_s, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {mins:02d}m {secs:02d}s"
+    if mins > 0:
+        return f"{mins}m {secs:02d}s"
+    return f"{secs}s"
+
+
 def train_es(
     runner,
     num_epochs: int = 30,
@@ -179,11 +190,15 @@ def train_es(
         print(f"  * Checkpoint Loaded:   {checkpoint_load_path} (Gen {es.generation}, Best {es.best_fitness:.2f})")
         print(f"  * Resuming Training:   Epoch {start_epoch} -> {num_epochs}")
 
+    num_arenas = getattr(runner, 'num_arenas', 1)
+    is_multi = hasattr(runner, 'run_batch') and num_arenas > 1
+
     print("\n" + "=" * 70)
     print("   SONAR NAVIGATION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
     print("=" * 70)
     print(f"  * Genome Parameters:  {param_count:,} weights & biases")
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
+    print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {duration:.1f}s")
     print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
     print(f"  * Total Epochs:       {num_epochs}")
     print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.5m]")
@@ -201,11 +216,12 @@ def train_es(
             'GlobalBestFitness', 'Sigma', 'Alpha', 'DurationSec'
         ])
     csv_file.flush()
+    training_t0 = time.time()
 
     for epoch in range(start_epoch, num_epochs + 1):
         epoch_t0 = time.time()
 
-        # Sample M deterministic scenarios (Target + 4 Obstacles) for this epoch (CRN)
+        # Sample M deterministic scenarios (Target + Obstacles) for this epoch (CRN)
         epoch_scenarios = sample_epoch_scenarios(
             epoch=epoch,
             num_samples=mc_samples,
@@ -216,33 +232,63 @@ def train_es(
         candidates, epsilons = es.ask()
         fitnesses = np.zeros(len(candidates), dtype=np.float64)
 
-        print(f"\n--- Inizio Epoca {epoch:2d}/{num_epochs} ({len(candidates)} candidati x {mc_samples} scenari) ---", flush=True)
+        print(f"\n--- Inizio Epoca {epoch:2d}/{num_epochs} ({len(candidates)} candidati x {mc_samples} scenari | {num_arenas} arene) ---", flush=True)
 
-        for p, candidate_theta in enumerate(candidates):
-            candidate_fits = []
-            for scen in epoch_scenarios:
-                res = runner.run_episode(
-                    weights=candidate_theta,
-                    target_pos=scen['target'],
-                    obstacle_positions=scen['obstacles'],
-                    max_duration=duration,
-                    verbose=False,
-                )
-                candidate_fits.append(res['total_fitness'])
+        if is_multi:
+            fitness_matrix = np.zeros((len(candidates), len(epoch_scenarios)), dtype=np.float64)
+            for s_idx, scen in enumerate(epoch_scenarios):
+                # Teleport obstacles once across all arenas for this scenario
+                runner.setup_scenario_all_arenas(scen['target'], scen['obstacles'])
 
-            # Arithmetic mean over M Monte Carlo scenarios
-            fitnesses[p] = float(np.mean(candidate_fits))
+                for b_start in range(0, len(candidates), num_arenas):
+                    batch_end = min(b_start + num_arenas, len(candidates))
+                    batch_res = runner.run_batch(
+                        weights_list=candidates[b_start:batch_end],
+                        target_pos=scen['target'],
+                        obstacle_positions=scen['obstacles'],
+                        max_duration=duration,
+                        teleport_pillars=False,
+                        verbose=False,
+                    )
+                    batch_fits = [r['total_fitness'] for r in batch_res]
+                    for k, fit_val in enumerate(batch_fits):
+                        fitness_matrix[b_start + k, s_idx] = fit_val
 
-            # Feedback visivo immediato al 1° candidato e poi ogni 4 candidati
-            if (p + 1) == 1 or (p + 1) % 4 == 0 or (p + 1) == len(candidates):
-                elapsed = time.time() - epoch_t0
-                best_parz = float(np.max(fitnesses[:p+1]))
-                mean_parz = float(np.mean(fitnesses[:p+1]))
-                print(
-                    f"  [Epoca {epoch:2d}/{num_epochs}] Progresso: {p+1:2d}/{len(candidates)} candidati | "
-                    f"Ultimo: {fitnesses[p]:+7.1f} | Migliore parz.: {best_parz:+7.1f} | Media parz.: {mean_parz:+7.1f} | {elapsed:5.1f}s",
-                    flush=True
-                )
+                    elapsed = time.time() - epoch_t0
+                    print(
+                        f"  [Epoca {epoch:2d}/{num_epochs} | Scen {s_idx+1}/{len(epoch_scenarios)}] "
+                        f"Batch {b_start+1:2d}-{batch_end:2d}/{len(candidates)} | "
+                        f"MaxBatch: {max(batch_fits):+7.1f} | MeanBatch: {float(np.mean(batch_fits)):+7.1f} | {elapsed:5.1f}s",
+                        flush=True,
+                    )
+
+            fitnesses = np.mean(fitness_matrix, axis=1)
+        else:
+            for p, candidate_theta in enumerate(candidates):
+                candidate_fits = []
+                for scen in epoch_scenarios:
+                    res = runner.run_episode(
+                        weights=candidate_theta,
+                        target_pos=scen['target'],
+                        obstacle_positions=scen['obstacles'],
+                        max_duration=duration,
+                        verbose=False,
+                    )
+                    candidate_fits.append(res['total_fitness'])
+
+                # Arithmetic mean over M Monte Carlo scenarios
+                fitnesses[p] = float(np.mean(candidate_fits))
+
+                # Feedback visivo immediato al 1° candidato e poi ogni 4 candidati
+                if (p + 1) == 1 or (p + 1) % 4 == 0 or (p + 1) == len(candidates):
+                    elapsed = time.time() - epoch_t0
+                    best_parz = float(np.max(fitnesses[:p+1]))
+                    mean_parz = float(np.mean(fitnesses[:p+1]))
+                    print(
+                        f"  [Epoca {epoch:2d}/{num_epochs}] Progresso: {p+1:2d}/{len(candidates)} candidati | "
+                        f"Ultimo: {fitnesses[p]:+7.1f} | Migliore parz.: {best_parz:+7.1f} | Media parz.: {mean_parz:+7.1f} | {elapsed:5.1f}s",
+                        flush=True
+                    )
 
         # Natural gradient update
         stats = es.tell(fitnesses, epsilons)
@@ -261,13 +307,14 @@ def train_es(
         csv_file.flush()
 
         best_star = " [NEW BEST!]" if stats['is_new_best'] else ""
+        total_elapsed = time.time() - training_t0
         print(
             f"Epoch {epoch:3d}/{num_epochs:3d} | "
             f"Best: {stats['best_fitness_epoch']:+7.2f} | "
             f"Mean: {stats['mean_fitness']:+7.2f} | "
             f"Worst: {stats['worst_fitness_epoch']:+7.2f} | "
             f"Global: {stats['global_best_fitness']:+7.2f}{best_star} | "
-            f"Sigma: {stats['sigma']:.4f} | Time: {epoch_sec:.1f}s"
+            f"Sigma: {stats['sigma']:.4f} | Time: {epoch_sec:.1f}s | Total: {_format_duration(total_elapsed)}"
         )
 
         if stats['is_new_best']:
@@ -276,8 +323,10 @@ def train_es(
         es.save_checkpoint("/tmp/es_checkpoint_latest.npy")
 
     csv_file.close()
+    total_training_sec = time.time() - training_t0
     print("\n" + "=" * 70)
     print(f"TRAINING COMPLETE! Global Best Fitness: {es.best_fitness:.2f}")
+    print(f"Total Training Time:  {_format_duration(total_training_sec)} ({total_training_sec:.1f}s)")
     print(f"Best model weights saved to: {best_model_path}")
     print("=" * 70 + "\n")
 
@@ -294,13 +343,19 @@ def main():
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
     parser.add_argument("--checkpoint", type=str, default="", help="Checkpoint path to resume")
+    parser.add_argument("--num-arenas", type=int, default=1, help="Number of parallel simulation arenas (default 1)")
+    parser.add_argument("--arena-spacing", type=float, default=50.0, help="Spacing along X between arenas in meters")
     args = parser.parse_args()
 
     import rclpy
     from sviluppo2.episode_runner import EpisodeRunner
+    from sviluppo2.multi_arena_runner import MultiArenaRunner
 
     rclpy.init()
-    runner = EpisodeRunner()
+    if args.num_arenas > 1:
+        runner = MultiArenaRunner(num_arenas=args.num_arenas, arena_spacing=args.arena_spacing)
+    else:
+        runner = EpisodeRunner()
 
     try:
         train_es(
@@ -317,7 +372,10 @@ def main():
             checkpoint_load_path=args.checkpoint,
         )
     finally:
-        runner.motion.stop()
+        if hasattr(runner, 'stop_all'):
+            runner.stop_all()
+        else:
+            runner.motion.stop()
         runner.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

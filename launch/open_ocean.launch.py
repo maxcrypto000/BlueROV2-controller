@@ -10,6 +10,7 @@ Open Ocean Launch File for Target-Only BlueROV2 Navigation.
 
 import os
 from simple_launch import SimpleLauncher, GazeboBridge
+from sviluppo2.environment import get_arena_configs
 
 sl = SimpleLauncher()
 
@@ -26,6 +27,9 @@ sl.declare_arg('obs_z', default_value='-1.5', description='Obstacle Z coordinate
 sl.declare_arg('obs_r', default_value='0.3', description='Obstacle radius')
 sl.declare_arg('obs_h', default_value='5.0', description='Obstacle height (emerges +1.0m above surface)')
 sl.declare_arg('render_engine', default_value='ogre2', description='Rendering engine (ogre2 for GPU/EGL or ogre)')
+sl.declare_arg('num_arenas', default_value='1', description='Number of parallel arenas (1 or 4)')
+sl.declare_arg('arena_spacing', default_value='50.0', description='Distance along X between parallel arenas (m)')
+sl.declare_arg('camera', default_value=True, description='Enable camera ROS-Gazebo bridge (false for faster sonar training)')
 
 
 def generate_world_sdf(
@@ -38,6 +42,8 @@ def generate_world_sdf(
     rtf: float = 0.0,
     step_size: float = 0.02,
     render_engine: str = 'ogre2',
+    num_arenas: int = 1,
+    arena_spacing: float = 50.0,
 ):
     tx, ty, tz = target_pos
     ox, oy, oz = obs_pos
@@ -52,14 +58,18 @@ def generate_world_sdf(
             (1.8, 1.8, oz),
             (-1.8, -1.8, oz),
         ]
+        arenas = get_arena_configs(num_arenas, arena_spacing)
         pillars_xml = []
-        for i, (px, py, pz) in enumerate(default_positions, 1):
-            p_name = f"obstacle_pillar_{i}"
-            pillars_xml.append(f"""
-    <!-- Obstacle Pillar {i}: Vertical Cylinder (Static, with collision and visual) -->
+        for arena in arenas:
+            ax, ay = arena['origin']
+            prefix = arena['pillar_prefix']
+            for i, (px, py, pz) in enumerate(default_positions, 1):
+                p_name = f"{prefix}_{i}"
+                pillars_xml.append(f"""
+    <!-- {p_name}: Vertical Cylinder (Static, with collision and visual) -->
     <model name="{p_name}">
       <static>true</static>
-      <pose>{px:.3f} {py:.3f} {pz:.3f} 0 0 0</pose>
+      <pose>{ax + px:.3f} {ay + py:.3f} {pz:.3f} 0 0 0</pose>
       <link name="pillar_link">
         <collision name="pillar_collision">
           <geometry>
@@ -84,8 +94,10 @@ def generate_world_sdf(
         </visual>
       </link>
     </model>""")
-        # Backward compatibility alias for single-obstacle scripts
-        pillars_xml.append(f"""
+
+        if num_arenas <= 1:
+            # Backward compatibility alias for single-obstacle scripts
+            pillars_xml.append(f"""
     <!-- Backward-compatible alias model for legacy single-pillar scripts -->
     <model name="obstacle_pillar">
       <static>true</static>
@@ -165,7 +177,7 @@ def generate_world_sdf(
         <visual name="water_plane">
           <geometry>
             <plane>
-              <size>100 100</size>
+              <size>500 500</size>
               <normal>0 0 1</normal>
             </plane>
           </geometry>
@@ -200,10 +212,15 @@ def launch_setup():
     obs_r = float(sl.arg('obs_r'))
     obs_h = float(sl.arg('obs_h'))
     render_eng = str(sl.arg('render_engine'))
+    num_arenas = int(sl.arg('num_arenas'))
+    arena_spacing = float(sl.arg('arena_spacing'))
+    camera_arg = sl.arg('camera')
+    camera_enabled = camera_arg if isinstance(camera_arg, bool) else str(camera_arg).lower() in ('true', '1', 'yes')
+    camera_str = 'true' if camera_enabled else 'false'
 
     effective_rtf = rtf_arg if rtf_arg >= 0.0 else (1.0 if gui else 0.0)
 
-    # 1. Generate ocean SDF with target and obstacle pillar
+    # 1. Generate ocean SDF with target and obstacle pillars across all arenas
     world_path = "/tmp/open_ocean_target.sdf"
     generate_world_sdf(
         world_path,
@@ -215,6 +232,8 @@ def launch_setup():
         rtf=effective_rtf,
         step_size=0.02,
         render_engine=render_eng,
+        num_arenas=num_arenas,
+        arena_spacing=arena_spacing,
     )
 
     # 2. Launch Gazebo Fortress
@@ -228,15 +247,37 @@ def launch_setup():
     ]
     sl.create_gz_bridge(bridges)
 
-    # 4. Spawn BlueROV2 at [0, 0, -1]
+    # 4. Spawn BlueROV2 + thruster_manager for each arena
     if spawn:
-        sl.include('bluerov2_description', 'upload_bluerov2_launch.py',
-                   launch_arguments={'x': '0.0', 'y': '0.0', 'z': '-1.0', 'yaw': '0.0'})
+        for arena in get_arena_configs(num_arenas, arena_spacing):
+            ns = arena['namespace']
+            ax, ay = arena['origin']
+            sl.include(
+                'bluerov2_description',
+                'upload_bluerov2_launch.py',
+                launch_arguments={
+                    'namespace': ns,
+                    'x': f'{ax:.2f}',
+                    'y': f'{ay:.2f}',
+                    'z': '-1.0',
+                    'yaw': '0.0',
+                    'camera': camera_str,
+                },
+            )
 
-        # 5. Attach thruster_manager node
-        with sl.group(ns='bluerov2'):
-            sl.node('thruster_manager', 'thruster_manager_node',
-                    parameters=[sl.find('bluerov2_control', 'thruster_manager.yaml')])
+            # Explicit parameters override bluerov2_control YAML whose root key is hardcoded to /bluerov2/thruster_manager
+            with sl.group(ns=ns):
+                tm_params = {
+                    'control_frame': f'{ns}/base_link',
+                    'publish_joint_state': True,
+                    'tam.deadzone': 1.0,
+                    'tam.max_thrust': 40.0,
+                    'tam.min_thrust': -40.0,
+                    'tam.thruster_prefix': '',
+                    'tam.use_gz_plugin': True,
+                    'use_sim_time': True,
+                }
+                sl.node('thruster_manager', 'thruster_manager_node', parameters=[tm_params])
 
     return sl.launch_description()
 

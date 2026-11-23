@@ -20,10 +20,11 @@ class MotionController:
     Dispatches 4-DOF Wrench demands to /bluerov2/wrench for thruster allocation.
     """
 
-    def __init__(self, node: Optional[Node] = None):
+    def __init__(self, node: Optional[Node] = None, namespace: str = 'bluerov2'):
         # If no external node provided, instantiate a dedicated Node
         self.owns_node = node is None
         self.node = Node('motion_controller') if self.owns_node else node
+        self.namespace = namespace.strip('/')
 
         # Physical force limits
         self.max_surge_force = 25.0
@@ -34,8 +35,8 @@ class MotionController:
         # Feedforward buoyancy compensation trim force (-1.1 N on Z axis)
         self.buoyancy_trim_force = -1.1
 
-        # Publisher for Wrench
-        self.wrench_pub = self.node.create_publisher(Wrench, '/bluerov2/wrench', 10)
+        # Publisher for Wrench (namespaced)
+        self.wrench_pub = self.node.create_publisher(Wrench, f'/{self.namespace}/wrench', 10)
 
     def send_cmd(self, surge: float, sway: float, heave: float, yaw: float, apply_trim: bool = True):
         """

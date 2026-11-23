@@ -9,9 +9,10 @@ Minimal Viable Navigation Architecture:
 - Instant BlueROV2 reset (<10ms).
 """
 
+import concurrent.futures
 import time
 import subprocess
-from typing import Dict, Any, Optional, Union, List
+from typing import Dict, Any, Optional, Union, List, Tuple
 import numpy as np
 import rclpy
 from visualization_msgs.msg import Marker
@@ -46,8 +47,21 @@ def teleport_model(name: str, x: float, y: float, z: float, yaw: float = 0.0) ->
         return False
 
 
-def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0) -> bool:
-    return teleport_model("bluerov2", x, y, z, yaw)
+def teleport_models_batch(calls: List[Tuple[str, float, float, float, float]], max_workers: int = 8) -> bool:
+    """
+    Executes multiple Gazebo set_pose calls concurrently via ThreadPoolExecutor.
+    Each tuple is (model_name, x, y, z, yaw).
+    """
+    if not calls:
+        return True
+    workers = max(1, min(max_workers, len(calls)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda c: teleport_model(c[0], c[1], c[2], c[3], c[4]), calls))
+    return all(results)
+
+
+def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0, name: str = "bluerov2") -> bool:
+    return teleport_model(name, x, y, z, yaw)
 
 
 def teleport_obstacle(x: float, y: float, z: float = -1.5, name: str = "obstacle_pillar_1") -> bool:
@@ -55,27 +69,87 @@ def teleport_obstacle(x: float, y: float, z: float = -1.5, name: str = "obstacle
     return teleport_model(name, x, y, z)
 
 
-def teleport_obstacles(obstacles: np.ndarray, max_pillars: int = 6) -> bool:
+def teleport_obstacles(
+    obstacles: np.ndarray,
+    max_pillars: int = 6,
+    prefix: str = "obstacle_pillar",
+    origin: Tuple[float, float] = (0.0, 0.0),
+) -> bool:
     """
-    Instantly teleports active obstacle pillars in Gazebo Fortress (<10ms total).
+    Instantly teleports active obstacle pillars in Gazebo Fortress in parallel.
     Unused pillars (if len(obstacles) < max_pillars) are hidden far away at z = -100m.
     """
-    success = True
     obs_arr = np.asarray(obstacles, dtype=np.float64)
     n_active = len(obs_arr)
+    ax, ay = float(origin[0]), float(origin[1])
+    calls: List[Tuple[str, float, float, float, float]] = []
     for i in range(max_pillars):
-        p_name = f"obstacle_pillar_{i+1}"
+        p_name = f"{prefix}_{i+1}"
         if i < n_active:
-            ox, oy, oz = float(obs_arr[i][0]), float(obs_arr[i][1]), float(obs_arr[i][2])
+            ox, oy, oz = ax + float(obs_arr[i][0]), ay + float(obs_arr[i][1]), float(obs_arr[i][2])
         else:
             # Hide unused pillar deep in the abyss (zero sonar reflection, zero collision)
-            ox, oy, oz = 100.0, 100.0, -100.0
-        ok = teleport_model(p_name, ox, oy, oz)
-        if i == 0:
-            teleport_model("obstacle_pillar", ox, oy, oz)
-        if not ok and i < n_active:
-            success = False
-    return success
+            ox, oy, oz = ax + 100.0, ay + 100.0, -100.0
+        calls.append((p_name, ox, oy, oz, 0.0))
+        if i == 0 and prefix == "obstacle_pillar":
+            calls.append(("obstacle_pillar", ox, oy, oz, 0.0))
+    return teleport_models_batch(calls)
+
+
+def compute_fitness_metrics(
+    initial_dist: float,
+    final_dist: float,
+    reached_target: bool,
+    steps_taken: int,
+    max_steps: int,
+    collision: bool = False,
+    surface_breach: bool = False,
+    total_energy: float = 0.0,
+    accumulated_progress: Optional[float] = None,
+    min_dist: Optional[float] = None,
+    proximity_penalty: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    Computes scalar fitness and telemetry dictionary for target navigation with obstacle avoidance:
+    F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty + Collision_Penalty - Proximity_Penalty
+    """
+    if accumulated_progress is not None:
+        progress_reward = accumulated_progress
+    else:
+        progress_reward = 150.0 * (initial_dist - final_dist)
+
+    safe_reached = bool(reached_target and not collision and not surface_breach)
+    any_crash = bool(collision or surface_breach)
+
+    target_bonus = 1000.0 if safe_reached else 0.0
+    time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if safe_reached else 0.0
+    collision_penalty = -500.0 if any_crash else 0.0
+    prox_penalty = -abs(float(proximity_penalty))
+    energy_penalty = -0.005 * total_energy
+
+    total_fitness = float(
+        progress_reward + target_bonus + time_bonus + energy_penalty + collision_penalty + prox_penalty
+    )
+
+    return {
+        'total_fitness': total_fitness,
+        'progress_reward': float(progress_reward),
+        'target_bonus': float(target_bonus),
+        'time_bonus': float(time_bonus),
+        'collision_penalty': float(collision_penalty),
+        'proximity_penalty': float(prox_penalty),
+        'energy_penalty': float(energy_penalty),
+        'initial_dist': float(initial_dist),
+        'min_dist': float(min_dist if min_dist is not None else final_dist),
+        'final_dist': float(final_dist),
+        'progress_m': float(initial_dist - final_dist),
+        'reached_target': safe_reached,
+        'collision': any_crash,
+        'surface_breach': bool(surface_breach),
+        'steps_taken': int(steps_taken),
+        'max_steps': int(max_steps),
+        'total_energy': float(total_energy),
+    }
 
 
 def teleport_target(x: float, y: float, z: float) -> bool:
@@ -88,14 +162,29 @@ class EpisodeRunner(SensorNode):
     Executes closed-loop evaluation episodes for target navigation.
     """
 
-    def __init__(self, node_name: str = 'episode_runner', input_size: int = 53, hidden_size: int = 32):
-        super().__init__(node_name=node_name)
+    def __init__(
+        self,
+        node_name: str = 'episode_runner',
+        input_size: int = 53,
+        hidden_size: int = 32,
+        namespace: str = 'bluerov2',
+        arena_origin: Tuple[float, float] = (0.0, 0.0),
+        pillar_prefix: str = 'obstacle_pillar',
+        subscribe_camera: bool = True,
+    ):
+        super().__init__(
+            node_name=node_name,
+            namespace=namespace,
+            arena_origin=arena_origin,
+            subscribe_camera=subscribe_camera,
+        )
+        self.pillar_prefix = pillar_prefix
 
         # Policy MLP: 53 inputs (Sonar 45 + Target unit versor 3 + Distance 1 + Kinematics 4) -> 32 hidden -> 4 outputs
         self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
 
         # 4-DOF motion controller with feedforward trim
-        self.motion = MotionController(node=self)
+        self.motion = MotionController(node=self, namespace=self.namespace)
 
         # Default target position in open water [X, Y, Z]
         self.target_world = np.array([3.5, 1.5, -1.5], dtype=np.float64)
@@ -112,10 +201,10 @@ class EpisodeRunner(SensorNode):
         self.obstacle_world = self.obstacles_world[0]
 
         # 3D Target Marker publisher for RViz visualization
-        self.marker_pub = self.create_publisher(Marker, '/bluerov2/target_marker', 10)
+        self.marker_pub = self.create_publisher(Marker, f'/{self.namespace}/target_marker', 10)
 
         self.get_logger().info(
-            f'=== [EpisodeRunner] Sonar Navigation & Obstacle Avoidance Ready ({self.nn.input_size} in, {self.nn.hidden_size} hidden) ==='
+            f'=== [EpisodeRunner:{self.namespace}] Sonar Navigation & Obstacle Avoidance Ready ({self.nn.input_size} in, {self.nn.hidden_size} hidden) ==='
         )
 
     def publish_target_marker(self):
@@ -147,15 +236,18 @@ class EpisodeRunner(SensorNode):
         Stops thrusters, teleports BlueROV2, and strictly verifies arrival before returning.
         """
         target_xy = np.array([x, y])
+        wx = float(self.arena_origin[0] + x)
+        wy = float(self.arena_origin[1] + y)
         for _ in range(5):
             self.motion.stop()
-            teleport_bluerov2(x, y, z, yaw)
+            teleport_bluerov2(wx, wy, z, yaw, name=self.namespace)
             self.reset_buffers()
+            self.has_odom = False
 
             deadline = time.time() + 1.5
             while time.time() < deadline and rclpy.ok():
                 rclpy.spin_once(self, timeout_sec=0.02)
-                if np.linalg.norm(self.pos_world[:2] - target_xy) < 0.6 and abs(self.pos_world[2] - z) < 0.8:
+                if self.has_odom and np.linalg.norm(self.pos_world[:2] - target_xy) < 0.25 and abs(self.pos_world[2] - z) < 0.20:
                     return
         
         # Ensure memory state is consistent even if odom packet is delayed
@@ -176,54 +268,22 @@ class EpisodeRunner(SensorNode):
         proximity_penalty: float = 0.0,
     ) -> Dict[str, Any]:
         """
-        Computes scalar fitness for target navigation with obstacle avoidance:
-        F = Progress_Reward + Target_Bonus + Time_Bonus - Energy_Penalty + Collision_Penalty - Proximity_Penalty
-        Uses dense step-by-step distance progress and smooth repulsive obstacle proximity field.
+        Computes scalar fitness for target navigation with obstacle avoidance.
+        Delegates to shared compute_fitness_metrics helper.
         """
-        # Step-by-step progress reward (150 * delta_d per step)
-        if accumulated_progress is not None:
-            progress_reward = accumulated_progress
-        else:
-            progress_reward = 150.0 * (initial_dist - final_dist)
-
-        # Target reach bonus (only awarded if reached safely without collision)
-        target_bonus = 1000.0 if (reached_target and not collision and not surface_breach) else 0.0
-
-        # Time bonus for quick arrival
-        time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if (reached_target and not collision and not surface_breach) else 0.0
-
-        # Hard collision / surface breach penalty
-        collision_penalty = -500.0 if (collision or surface_breach) else 0.0
-
-        # Gradual obstacle & surface proximity penalty (continuous repulsive field)
-        prox_penalty = -abs(float(proximity_penalty))
-
-        # Energy regularization
-        energy_penalty = -0.005 * total_energy
-
-        total_fitness = float(
-            progress_reward + target_bonus + time_bonus + energy_penalty + collision_penalty + prox_penalty
+        return compute_fitness_metrics(
+            initial_dist=initial_dist,
+            final_dist=final_dist,
+            reached_target=reached_target,
+            steps_taken=steps_taken,
+            max_steps=max_steps,
+            collision=collision,
+            surface_breach=surface_breach,
+            total_energy=total_energy,
+            accumulated_progress=accumulated_progress,
+            min_dist=min_dist,
+            proximity_penalty=proximity_penalty,
         )
-
-        return {
-            'total_fitness': total_fitness,
-            'progress_reward': float(progress_reward),
-            'target_bonus': float(target_bonus),
-            'time_bonus': float(time_bonus),
-            'collision_penalty': float(collision_penalty),
-            'proximity_penalty': float(prox_penalty),
-            'energy_penalty': float(energy_penalty),
-            'initial_dist': float(initial_dist),
-            'min_dist': float(min_dist if min_dist is not None else final_dist),
-            'final_dist': float(final_dist),
-            'progress_m': float(initial_dist - final_dist),
-            'reached_target': bool(reached_target and not collision and not surface_breach),
-            'collision': bool(collision or surface_breach),
-            'surface_breach': bool(surface_breach),
-            'steps_taken': int(steps_taken),
-            'max_steps': int(max_steps),
-            'total_energy': float(total_energy),
-        }
 
     def run_episode(
         self,
@@ -246,9 +306,10 @@ class EpisodeRunner(SensorNode):
             self.target_world = np.asarray(target_pos, dtype=np.float64)
             teleport_target(self.target_world[0], self.target_world[1], self.target_world[2])
 
+        origin_xy = (float(self.arena_origin[0]), float(self.arena_origin[1]))
         if obstacle_positions is not None:
             self.obstacles_world = np.asarray(obstacle_positions, dtype=np.float64)
-            teleport_obstacles(self.obstacles_world)
+            teleport_obstacles(self.obstacles_world, prefix=self.pillar_prefix, origin=origin_xy)
             self.obstacle_world = self.obstacles_world[0]
         elif obstacle_pos is not None:
             obs_in = np.asarray(obstacle_pos, dtype=np.float64)
@@ -256,7 +317,7 @@ class EpisodeRunner(SensorNode):
                 self.obstacles_world = obs_in
             else:
                 self.obstacles_world = np.array([obs_in], dtype=np.float64)
-            teleport_obstacles(self.obstacles_world)
+            teleport_obstacles(self.obstacles_world, prefix=self.pillar_prefix, origin=origin_xy)
             self.obstacle_world = self.obstacles_world[0]
 
         # 1. Reset robot to start position

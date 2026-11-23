@@ -41,6 +41,10 @@ RUN git clone https://github.com/CentraleNantesROV/bluerov2.git \
 RUN sed -i "s|bridges.append(GazeboBridge(f'{ns}/sonar/points'|# bridges.append(GazeboBridge(f'{ns}/sonar/points'|g" \
     /ros2_ws/src/bluerov2/bluerov2_description/launch/upload_bluerov2_launch.py
 
+# 3B. Disattivazione rendering continuo della telecamera quando non sottoscritta (resta attivabile con camera:=true)
+RUN sed -i '/<sensor name="camera"/,/<\/sensor>/ s|<always_on>1</always_on>|<always_on>0</always_on>|g' \
+    /ros2_ws/src/bluerov2/bluerov2_description/urdf/sensors.xacro
+
 # 4. Copia del pacchetto sviluppo2 per pre-compilazione nell'immagine
 COPY . /ros2_ws/src/sviluppo2
 
