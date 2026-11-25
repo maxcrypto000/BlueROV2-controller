@@ -40,13 +40,15 @@ services:
       - /dev/dri:/dev/dri
     environment:
       - DISPLAY=${DISPLAY:-:10}
+      - XAUTHORITY=/root/.Xauthority
       - ROS_DOMAIN_ID=0
       - ROS_LOCALHOST_ONLY=1
       - IGN_IP=127.0.0.1
       - PYTHONUNBUFFERED=1
     volumes:
       - ./:/ros2_ws/src/sviluppo2
-      - /tmp/.X11-unix:/tmp/.X11-unix
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - /home/max/.Xauthority:/root/.Xauthority:ro
     working_dir: /ros2_ws/src/sviluppo2
     command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=true
 
@@ -70,7 +72,30 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 32 --mc-samples 4 --duration 20.0 --num-arenas 4
+    command: ros2 run sviluppo2 evolution --epochs 40 --pop-size 36 --mc-samples 8 --duration 20.0 --num-arenas 4 
+
+  # ============================================================================
+  # 2B. EVOLUTION HARD: Fine-tuning su scenari difficili partendo da best_model.npy
+  #     (Se interrotto, riprendere cambiando --checkpoint best_model.npy in checkpoint_hard_latest.npy)
+  # ============================================================================
+  evolution_hard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_evo_hard
+    network_mode: host
+    ipc: host
+    init: true
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_LOCALHOST_ONLY=1
+      - IGN_IP=127.0.0.1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: ros2 run sviluppo2 evolution --epochs 20 --pop-size 32 --mc-samples 4 --duration 20.0 --num-arenas 4 --hard --alpha 0.01 --sigma 0.05 --checkpoint best_model.npy --output best_model_hard.npy --csv training_log_hard.csv --checkpoint-out checkpoint_hard_latest.npy
 
   # ============================================================================
   # 3. EVALUATE: Valutazione del miglior modello (genera eval_trajectory.csv/png)
@@ -94,7 +119,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: python3 evaluate_model.py
+    command: python3 evaluate_model.py --seed 35
 
   # ============================================================================
   # 4. SHELL: Terminale interattivo per comandi ROS 2 manuali o test

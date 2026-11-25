@@ -46,6 +46,54 @@ def get_arena_configs(num_arenas: int = 1, spacing: float = 50.0) -> List[Dict[s
     return configs
 
 
+def _is_valid_pillar(
+    cand: np.ndarray,
+    start_pos: np.ndarray,
+    target: np.ndarray,
+    pillars: List[np.ndarray],
+    min_clearance_start: float,
+    min_clearance_target: float,
+    min_inter_obstacle_dist: float,
+) -> bool:
+    """Checks Euclidean XY clearances from start, target, and existing pillars."""
+    if np.linalg.norm(cand[:2] - start_pos[:2]) < min_clearance_start:
+        return False
+    if np.linalg.norm(cand[:2] - target[:2]) < min_clearance_target:
+        return False
+    if any(np.linalg.norm(cand[:2] - p[:2]) < min_inter_obstacle_dist for p in pillars):
+        return False
+    return True
+
+
+def _sample_angle_cone_pillar(
+    rng: np.random.RandomState,
+    start_pos: np.ndarray,
+    target: np.ndarray,
+    pillars: List[np.ndarray],
+    center_angle: float,
+    half_cone_rad: float,
+    r_min: float,
+    r_max: float,
+    min_clearance_start: float,
+    min_clearance_target: float,
+    min_inter_obstacle_dist: float,
+    attempts: int,
+) -> Optional[np.ndarray]:
+    """Rejection-samples one valid pillar within [center_angle - half_cone, center_angle + half_cone]."""
+    for _ in range(attempts):
+        r_obs = float(rng.uniform(r_min, r_max))
+        theta_obs = center_angle + float(rng.uniform(-half_cone_rad, half_cone_rad))
+        ox = float(start_pos[0] + r_obs * np.cos(theta_obs))
+        oy = float(start_pos[1] + r_obs * np.sin(theta_obs))
+        cand = np.array([round(ox, 3), round(oy, 3), -1.5], dtype=np.float64)
+        if _is_valid_pillar(
+            cand, start_pos, target, pillars,
+            min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+        ):
+            return cand
+    return None
+
+
 def sample_scenario(
     rng: Optional[np.random.RandomState] = None,
     seed: Optional[int] = None,
@@ -59,10 +107,13 @@ def sample_scenario(
     min_inter_obstacle_dist: float = 1.60,
     min_clearance_start: float = 0.85,
     min_clearance_target: float = 0.80,
+    hard: bool = False,
 ) -> Dict[str, Any]:
     """
-    Samples an environment scenario with 1 Target and N random obstacles (N in [3, 6])
-    distributed in 360 degrees around the drone with safe navigable clearances.
+    Samples an environment scenario with 1 Target and N random obstacles.
+    When hard=True, places 5-6 obstacles with 1 direct blocker on the start->target line,
+    1-2 frontal cone pillars (+/-35 deg, fallback +/-55 deg) for slaloms, and remaining
+    pillars via uniform 360-degree rejection sampling without invalid overlaps.
     """
     if rng is None:
         rng = np.random.RandomState(seed)
@@ -76,49 +127,107 @@ def sample_scenario(
     tz = float(z_target)
     target = np.array([round(tx, 3), round(ty, 3), round(tz, 3)], dtype=np.float64)
 
-    # 2. Sample random number of obstacles N in [min_num_obstacles, max_num_obstacles]
-    num_obstacles = int(rng.randint(min_num_obstacles, max_num_obstacles + 1))
-
     pillars: List[np.ndarray] = []
     max_radial_span = float(r_target_xy * 0.95)
 
-    for _ in range(num_obstacles):
-        placed = False
-        for _ in range(250):
-            # Sample uniformly in disk around origin
-            r_obs = float(rng.uniform(min_clearance_start + 0.10, max_radial_span))
-            theta_obs = float(rng.uniform(-np.pi, np.pi))
+    if hard:
+        eff_min = max(min_num_obstacles, 5)
+        eff_max = max(max_num_obstacles, 6)
+        if eff_min > eff_max:
+            eff_min = eff_max
+        num_obstacles = int(rng.randint(eff_min, eff_max + 1))
 
-            ox = float(start_pos[0] + r_obs * np.cos(theta_obs))
-            oy = float(start_pos[1] + r_obs * np.sin(theta_obs))
-            oz = -1.5  # Pillar center depth (cylinder length = 5.0m, spans Z in [-4.0, +1.0])
-            cand = np.array([round(ox, 3), round(oy, 3), round(oz, 3)], dtype=np.float64)
+        u = np.array([np.cos(theta_target), np.sin(theta_target)], dtype=np.float64)
+        v = np.array([-np.sin(theta_target), np.cos(theta_target)], dtype=np.float64)
 
-            # Rejection checks:
-            # 1. Clearance from robot start
-            if np.linalg.norm(cand[:2] - start_pos[:2]) < min_clearance_start:
-                continue
-            # 2. Clearance from target sphere
-            if np.linalg.norm(cand[:2] - target[:2]) < min_clearance_target:
-                continue
-            # 3. Clearance from previously placed pillars (center-to-center >= 1.60m)
-            if any(np.linalg.norm(cand[:2] - p[:2]) < min_inter_obstacle_dist for p in pillars):
-                continue
+        # Direct blocker on the start->target segment
+        d_low = max(min_clearance_start + 0.15, 0.35 * r_target_xy)
+        d_high = min(r_target_xy - min_clearance_target - 0.15, 0.65 * r_target_xy)
+        if d_low > d_high:
+            d_low = d_high = 0.5 * r_target_xy
 
-            pillars.append(cand)
-            placed = True
-            break
+        for _ in range(100):
+            d_along = float(rng.uniform(d_low, d_high))
+            d_lat = float(rng.uniform(-0.25, 0.25))
+            ox = float(start_pos[0] + d_along * u[0] + d_lat * v[0])
+            oy = float(start_pos[1] + d_along * u[1] + d_lat * v[1])
+            cand = np.array([round(ox, 3), round(oy, 3), -1.5], dtype=np.float64)
+            if _is_valid_pillar(
+                cand, start_pos, target, pillars,
+                min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+            ):
+                pillars.append(cand)
+                break
 
-        if not placed and len(pillars) < min_num_obstacles:
-            # Fallback placement along angle bisector if space is constrained
-            fallback_theta = float(rng.uniform(-np.pi, np.pi))
-            fallback_r = float(rng.uniform(1.2, max_radial_span))
-            cand = np.array([
-                round(float(start_pos[0] + fallback_r * np.cos(fallback_theta)), 3),
-                round(float(start_pos[1] + fallback_r * np.sin(fallback_theta)), 3),
-                -1.5
-            ], dtype=np.float64)
-            pillars.append(cand)
+        # 1-2 frontal cone pillars (+/-35 deg, fallback +/-55 deg)
+        num_cone = min(int(rng.randint(1, 3)), max(0, num_obstacles - len(pillars)))
+        for _ in range(num_cone):
+            cand = _sample_angle_cone_pillar(
+                rng, start_pos, target, pillars,
+                theta_target, float(np.radians(35.0)),
+                min_clearance_start + 0.10, max_radial_span,
+                min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                attempts=250,
+            )
+            if cand is None:
+                cand = _sample_angle_cone_pillar(
+                    rng, start_pos, target, pillars,
+                    theta_target, float(np.radians(55.0)),
+                    min_clearance_start + 0.10, max_radial_span,
+                    min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                    attempts=150,
+                )
+            if cand is not None:
+                pillars.append(cand)
+
+        # Fill remaining slots up to num_obstacles via 360-degree rejection sampling
+        remaining = max(0, num_obstacles - len(pillars))
+        for _ in range(remaining):
+            cand = _sample_angle_cone_pillar(
+                rng, start_pos, target, pillars,
+                0.0, float(np.pi),
+                min_clearance_start + 0.10, max_radial_span,
+                min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                attempts=250,
+            )
+            if cand is not None:
+                pillars.append(cand)
+    else:
+        # 2. Sample random number of obstacles N in [min_num_obstacles, max_num_obstacles]
+        num_obstacles = int(rng.randint(min_num_obstacles, max_num_obstacles + 1))
+
+        for _ in range(num_obstacles):
+            placed = False
+            for _ in range(250):
+                # Sample uniformly in disk around origin
+                r_obs = float(rng.uniform(min_clearance_start + 0.10, max_radial_span))
+                theta_obs = float(rng.uniform(-np.pi, np.pi))
+
+                ox = float(start_pos[0] + r_obs * np.cos(theta_obs))
+                oy = float(start_pos[1] + r_obs * np.sin(theta_obs))
+                oz = -1.5  # Pillar center depth (cylinder length = 5.0m, spans Z in [-4.0, +1.0])
+                cand = np.array([round(ox, 3), round(oy, 3), round(oz, 3)], dtype=np.float64)
+
+                if not _is_valid_pillar(
+                    cand, start_pos, target, pillars,
+                    min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                ):
+                    continue
+
+                pillars.append(cand)
+                placed = True
+                break
+
+            if not placed and len(pillars) < min_num_obstacles:
+                # Fallback placement along angle bisector if space is constrained
+                fallback_theta = float(rng.uniform(-np.pi, np.pi))
+                fallback_r = float(rng.uniform(1.2, max_radial_span))
+                cand = np.array([
+                    round(float(start_pos[0] + fallback_r * np.cos(fallback_theta)), 3),
+                    round(float(start_pos[1] + fallback_r * np.sin(fallback_theta)), 3),
+                    -1.5
+                ], dtype=np.float64)
+                pillars.append(cand)
 
     obstacles_arr = np.array(pillars, dtype=np.float64)
 
@@ -129,6 +238,7 @@ def sample_scenario(
         'r_target': float(r_target_xy),
         'theta_target_deg': float(np.degrees(theta_target)),
         'num_obstacles': len(pillars),
+        'hard': bool(hard),
     }
 
 
@@ -142,17 +252,31 @@ def sample_epoch_scenarios(
     z_max: float = -0.5,
     min_num_obstacles: int = 3,
     max_num_obstacles: int = 6,
+    hard_ratio: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """
     Generates a deterministic set of M multi-obstacle environment scenarios
     for a specific epoch using Common Random Numbers (CRN).
     Ensures all candidates in the same generation face the exact same environments.
     """
+    hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
     if num_samples <= 0:
-        return [sample_scenario(seed=base_seed, min_dist=min_dist, max_dist=max_dist, z_min=z_min, z_max=z_max)]
+        return [
+            sample_scenario(
+                seed=base_seed,
+                min_dist=min_dist,
+                max_dist=max_dist,
+                z_min=z_min,
+                z_max=z_max,
+                min_num_obstacles=min_num_obstacles,
+                max_num_obstacles=max_num_obstacles,
+                hard=(hard_ratio > 0.0),
+            )
+        ]
 
     epoch_seed = int(base_seed + epoch * 37)
     rng = np.random.RandomState(epoch_seed)
+    num_hard = int(round(num_samples * hard_ratio))
     return [
         sample_scenario(
             rng=rng,
@@ -162,6 +286,7 @@ def sample_epoch_scenarios(
             z_max=z_max,
             min_num_obstacles=min_num_obstacles,
             max_num_obstacles=max_num_obstacles,
+            hard=(i < num_hard),
         )
-        for _ in range(num_samples)
+        for i in range(num_samples)
     ]

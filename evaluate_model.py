@@ -50,6 +50,7 @@ def evaluate(
     target_override: Optional[np.ndarray] = None,
     obstacle_override: Optional[np.ndarray] = None,
     arena_idx: int = 0,
+    hard: bool = False,
 ):
     if not os.path.exists(model_path):
         if os.path.exists("/tmp/es_checkpoint_latest.npy"):
@@ -105,7 +106,7 @@ def evaluate(
             obs_info = "Default 4 Pilastri"
     else:
         actual_seed = seed if seed is not None else int(np.random.randint(1, 100000))
-        scen = sample_scenario(seed=actual_seed)
+        scen = sample_scenario(seed=actual_seed, hard=hard)
         target = scen['target']
         target_info = f"Casuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}] (Seed: {actual_seed})"
         if obstacle_override is not None:
@@ -115,7 +116,8 @@ def evaluate(
         else:
             obstacles = scen['obstacles']
             obs_lines = [f"#{i+1}: [{o[0]:.2f}, {o[1]:.2f}, {o[2]:.2f}]" for i, o in enumerate(obstacles)]
-            obs_info = f"{len(obstacles)} Pilastri a 360°: " + ", ".join(obs_lines)
+            mode_tag = "[HARD Bloccante+Slalom]" if scen.get('hard', False) else "a 360°"
+            obs_info = f"{len(obstacles)} Pilastri {mode_tag}: " + ", ".join(obs_lines)
 
     start_pos = np.array([0.0, 0.0, -1.0])
     initial_dist = float(np.linalg.norm(target - start_pos))
@@ -196,6 +198,7 @@ def main():
     parser.add_argument("--target", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Target manuale X Y Z")
     parser.add_argument("--obstacle", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Ostacolo manuale X Y Z")
     parser.add_argument("--arena", type=int, default=0, help="0=auto-rileva 1/4 arene, 1..4=forza arena specifica")
+    parser.add_argument("--hard", action="store_true", help="Genera scenario difficile (ostacolo bloccante + slalom frontale)")
     args = parser.parse_args()
 
     evaluate(
@@ -205,6 +208,7 @@ def main():
         target_override=args.target,
         obstacle_override=args.obstacle,
         arena_idx=args.arena,
+        hard=args.hard,
     )
 
 

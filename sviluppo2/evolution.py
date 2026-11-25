@@ -170,6 +170,8 @@ def train_es(
     csv_log_path: str = 'training_log.csv',
     best_model_path: str = 'best_model.npy',
     checkpoint_load_path: str = '',
+    hard_ratio: float = 0.0,
+    checkpoint_save_path: str = 'checkpoint_latest.npy',
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -192,6 +194,16 @@ def train_es(
 
     num_arenas = getattr(runner, 'num_arenas', 1)
     is_multi = hasattr(runner, 'run_batch') and num_arenas > 1
+    hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
+
+    if hard_ratio >= 1.0:
+        obstacle_mode_str = "HARD (100% Blocker + Slalom, 5-6 Pillars)"
+    elif hard_ratio > 0.0:
+        hard_pct = int(round(hard_ratio * 100))
+        std_pct = 100 - hard_pct
+        obstacle_mode_str = f"HARD MIX ({hard_pct}% Hard Blocker/Slalom, {std_pct}% Standard)"
+    else:
+        obstacle_mode_str = "3 to 6 Random 360° Pillars (Emergent +1.0m, Free Gap >= 1.0m)"
 
     print("\n" + "=" * 70)
     print("   SONAR NAVIGATION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
@@ -202,9 +214,10 @@ def train_es(
     print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
     print(f"  * Total Epochs:       {num_epochs}")
     print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.5m]")
-    print(f"  * Obstacle Layout:    3 to 6 Random 360° Pillars (Emergent +1.0m, Free Gap >= 1.0m)")
+    print(f"  * Obstacle Layout:    {obstacle_mode_str}")
     print(f"  * Telemetry Log:      {csv_log_path}")
     print(f"  * Best Model Path:    {best_model_path}")
+    print(f"  * Checkpoint Out:     {checkpoint_save_path}")
     print("=" * 70 + "\n")
 
     csv_mode = 'a' if (start_epoch > 1 and os.path.exists(csv_log_path)) else 'w'
@@ -226,6 +239,7 @@ def train_es(
             epoch=epoch,
             num_samples=mc_samples,
             base_seed=base_seed,
+            hard_ratio=hard_ratio,
         )
 
         # Sample population
@@ -239,6 +253,7 @@ def train_es(
             for s_idx, scen in enumerate(epoch_scenarios):
                 # Teleport obstacles once across all arenas for this scenario
                 runner.setup_scenario_all_arenas(scen['target'], scen['obstacles'])
+                scen_tag = f" [{'HARD' if scen.get('hard', False) else 'STD'}]" if hard_ratio > 0.0 else ""
 
                 for b_start in range(0, len(candidates), num_arenas):
                     batch_end = min(b_start + num_arenas, len(candidates))
@@ -256,7 +271,7 @@ def train_es(
 
                     elapsed = time.time() - epoch_t0
                     print(
-                        f"  [Epoca {epoch:2d}/{num_epochs} | Scen {s_idx+1}/{len(epoch_scenarios)}] "
+                        f"  [Epoca {epoch:2d}/{num_epochs} | Scen {s_idx+1}/{len(epoch_scenarios)}{scen_tag}] "
                         f"Batch {b_start+1:2d}-{batch_end:2d}/{len(candidates)} | "
                         f"MaxBatch: {max(batch_fits):+7.1f} | MeanBatch: {float(np.mean(batch_fits)):+7.1f} | {elapsed:5.1f}s",
                         flush=True,
@@ -321,6 +336,7 @@ def train_es(
             np.save(best_model_path, es.best_theta)
 
         es.save_checkpoint("/tmp/es_checkpoint_latest.npy")
+        es.save_checkpoint(checkpoint_save_path)
 
     csv_file.close()
     total_training_sec = time.time() - training_t0
@@ -343,9 +359,14 @@ def main():
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
     parser.add_argument("--checkpoint", type=str, default="", help="Checkpoint path to resume")
+    parser.add_argument("--checkpoint-out", type=str, default="checkpoint_latest.npy", help="Output path for periodic resume checkpoint")
+    parser.add_argument("--hard", action="store_true", help="Enable hard scenario mix (default 75%% hard blocker+slalom, 25%% standard)")
+    parser.add_argument("--hard-ratio", type=float, default=None, help="Fraction of hard scenarios per epoch in [0.0, 1.0] (overrides --hard default)")
     parser.add_argument("--num-arenas", type=int, default=1, help="Number of parallel simulation arenas (default 1)")
     parser.add_argument("--arena-spacing", type=float, default=50.0, help="Spacing along X between arenas in meters")
     args = parser.parse_args()
+
+    hard_ratio = float(np.clip(args.hard_ratio, 0.0, 1.0)) if args.hard_ratio is not None else (0.75 if args.hard else 0.0)
 
     import rclpy
     from sviluppo2.episode_runner import EpisodeRunner
@@ -370,6 +391,8 @@ def main():
             csv_log_path=args.csv,
             best_model_path=args.output,
             checkpoint_load_path=args.checkpoint,
+            hard_ratio=hard_ratio,
+            checkpoint_save_path=args.checkpoint_out,
         )
     finally:
         if hasattr(runner, 'stop_all'):
