@@ -338,9 +338,9 @@ class EpisodeRunner(SensorNode):
         accumulated_proximity_penalty = 0.0
 
         # Safety & danger boundaries around obstacle pillars (Nearest-Obstacle)
-        # Pillar radius = 0.30m, ROV radius ~ 0.25m -> Physical crash at ~0.30m margin
-        danger_zone_radius = 0.70     # Outer boundary of repulsive potential field (meters)
-        hard_collision_radius = 0.30  # Hard crash boundary
+        # Pillar radius = 0.30m, ROV hull half-size ~ 0.24m -> Physical hull touch at 0.54m center-to-center
+        danger_zone_radius = 0.95     # Outer boundary of repulsive potential field (meters)
+        hard_collision_radius = 0.54  # Hard crash boundary (real hull contact)
         prev_pillar_dists = np.linalg.norm(self.pos_world[:2] - self.obstacles_world[:, :2], axis=1)
 
         # Water surface safety boundaries (Z axis, underwater is Z < 0)
@@ -429,7 +429,7 @@ class EpisodeRunner(SensorNode):
                     )
                 break
 
-            # Early exit: Collision detected via geometric proximity to nearest pillar (<0.30m) or Sonar (<0.40m) outside target arrival zone
+            # Early exit: Collision detected via geometric hull contact (<0.54m) or Sonar backup (<0.26m) outside target arrival zone
             if pillar_dist < hard_collision_radius or (self.collision_detected and curr_dist > 0.60):
                 collision_occurred = True
                 if verbose:

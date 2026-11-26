@@ -41,7 +41,7 @@ class ArenaSlot:
 
         self.target_sonar_rays = 45
         self.default_range_max = 20.0
-        self.collision_threshold = 0.4
+        self.collision_threshold = 0.26
         self.target_ref_range = 5.0
 
         self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
@@ -274,8 +274,8 @@ class MultiArenaRunner(Node):
         self.wait_for_sensors(active_slots, timeout=15.0)
 
         # Safety & danger boundaries identical to single-arena EpisodeRunner
-        danger_zone_radius = 0.70
-        hard_collision_radius = 0.30
+        danger_zone_radius = 0.95
+        hard_collision_radius = 0.54
         surface_warning_z = -0.25
         surface_breach_z = -0.05
 

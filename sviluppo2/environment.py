@@ -11,9 +11,9 @@ Environment and Target Sampling Utilities for BlueROV2 Monte Carlo Training.
   * Distributed randomly in full 360 degrees within the sphere of radius R_target
   * Cylinders emerge +1.0m above surface (Z in [-4.0, +1.0]m, center Z=-1.5m)
   * Rejection sampling guarantees:
-    - Clearance from drone start: >= 0.85m
-    - Clearance from target: >= 0.80m
-    - Center-to-center distance between pillars: >= 1.60m (guaranteeing >= 1.0m free gap for the 0.34m BlueROV2)
+    - Clearance from drone start: >= 1.10m (outside 0.95m danger zone)
+    - Clearance from target: >= 1.00m (outside 0.95m danger zone)
+    - Center-to-center distance between pillars: >= 2.10m (guaranteeing >= 0.20m zero-penalty danger-free corridor)
 - Common Random Numbers (CRN) deterministic generation per epoch
 """
 
@@ -104,9 +104,9 @@ def sample_scenario(
     z_max: float = -0.5,
     min_num_obstacles: int = 3,
     max_num_obstacles: int = 6,
-    min_inter_obstacle_dist: float = 1.60,
-    min_clearance_start: float = 0.85,
-    min_clearance_target: float = 0.80,
+    min_inter_obstacle_dist: float = 2.10,
+    min_clearance_start: float = 1.10,
+    min_clearance_target: float = 1.00,
     hard: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -219,15 +219,21 @@ def sample_scenario(
                 break
 
             if not placed and len(pillars) < min_num_obstacles:
-                # Fallback placement along angle bisector if space is constrained
-                fallback_theta = float(rng.uniform(-np.pi, np.pi))
-                fallback_r = float(rng.uniform(1.2, max_radial_span))
-                cand = np.array([
-                    round(float(start_pos[0] + fallback_r * np.cos(fallback_theta)), 3),
-                    round(float(start_pos[1] + fallback_r * np.sin(fallback_theta)), 3),
-                    -1.5
-                ], dtype=np.float64)
-                pillars.append(cand)
+                # Fallback placement along angle bisector, still enforcing strict clearances
+                for _ in range(50):
+                    fallback_theta = float(rng.uniform(-np.pi, np.pi))
+                    fallback_r = float(rng.uniform(min_clearance_start + 0.10, max_radial_span))
+                    cand = np.array([
+                        round(float(start_pos[0] + fallback_r * np.cos(fallback_theta)), 3),
+                        round(float(start_pos[1] + fallback_r * np.sin(fallback_theta)), 3),
+                        -1.5
+                    ], dtype=np.float64)
+                    if _is_valid_pillar(
+                        cand, start_pos, target, pillars,
+                        min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                    ):
+                        pillars.append(cand)
+                        break
 
     obstacles_arr = np.array(pillars, dtype=np.float64)
 

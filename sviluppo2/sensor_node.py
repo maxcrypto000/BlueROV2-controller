@@ -27,15 +27,18 @@ def process_sonar_scan(
     range_max: float,
     target_rays: int = 45,
     default_range_max: float = 20.0,
-    collision_threshold: float = 0.4,
+    collision_threshold: float = 0.26,
     self_bracket_margin: float = 0.03,
+    nonlinear_scale: float = 1.5,
 ) -> Tuple[np.ndarray, bool]:
     """
-    Cleans raw 360-degree LaserScan ranges, applies self-reflection deadband and
-    max-pooling down to `target_rays` proximity features in [0.0, 1.0].
+    Cleans raw 360-degree LaserScan ranges, applies self-reflection deadband,
+    maps distances through a nonlinear hyperbolic close-range emphasis curve,
+    and max-pools down to `target_rays` proximity features in [0.0, 1.0].
     """
     num_raw = len(raw_ranges)
     eff_max = range_max if range_max > 0.0 else default_range_max
+    inv_max = 1.0 / (1.0 + (eff_max / nonlinear_scale)) if nonlinear_scale > 0.0 else 0.0
 
     cleaned = []
     collision = False
@@ -45,7 +48,11 @@ def process_sonar_scan(
         elif r <= (range_min + self_bracket_margin):
             cleaned.append(0.0)
         else:
-            proximity = 1.0 - (r / eff_max)
+            if nonlinear_scale > 0.0:
+                raw_prox = 1.0 / (1.0 + (r / nonlinear_scale))
+                proximity = max(0.0, (raw_prox - inv_max) / (1.0 - inv_max))
+            else:
+                proximity = 1.0 - (r / eff_max)
             cleaned.append(proximity)
             if r < collision_threshold:
                 collision = True
@@ -141,7 +148,7 @@ class SensorNode(Node):
         # Sonar constants
         self.target_sonar_rays = 45
         self.default_range_max = 20.0
-        self.collision_threshold = 0.4
+        self.collision_threshold = 0.26
 
         # Camera constants
         self.img_dim = 16

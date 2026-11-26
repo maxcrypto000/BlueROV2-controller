@@ -43,19 +43,19 @@ def test_geometric_constraints(num_trials: int = 500) -> bool:
         for idx, obs in enumerate(obstacles):
             d_start = np.linalg.norm(obs[:2] - start_pos[:2])
             d_target = np.linalg.norm(obs[:2] - target[:2])
-            assert d_start >= 0.84, f"Trial {i}, Obs {idx}: Troppo vicino alla partenza ({d_start:.2f}m < 0.85m)"
-            assert d_target >= 0.79, f"Trial {i}, Obs {idx}: Troppo vicino al target ({d_target:.2f}m < 0.80m)"
+            assert d_start >= 1.09, f"Trial {i}, Obs {idx}: Troppo vicino alla partenza ({d_start:.2f}m < 1.10m)"
+            assert d_target >= 0.99, f"Trial {i}, Obs {idx}: Troppo vicino al target ({d_target:.2f}m < 1.00m)"
 
-        # 3. Check inter-pillar distance (passable corridor guaranteed >= 1.60m)
+        # 3. Check inter-pillar distance (danger-free corridor >= 0.20m -> center dist >= 2.10m)
         for j in range(len(obstacles)):
             for k in range(j + 1, len(obstacles)):
                 d_inter = np.linalg.norm(obstacles[j][:2] - obstacles[k][:2])
-                assert d_inter >= 1.59, f"Trial {i}: Pilastri {j} e {k} troppo vicini ({d_inter:.2f}m < 1.60m)"
+                assert d_inter >= 2.09, f"Trial {i}: Pilastri {j} e {k} troppo vicini ({d_inter:.2f}m < 2.10m)"
 
     print(f"[PASS] {num_trials}/{num_trials} scenari casuali rispettano rigorosamente le specifiche:")
     print(f"       - Target: R in [3.0m, 5.0m], Quota Z in [-2.8m, -0.5m] a 360°")
     print(f"       - Numero di ostacoli casuale: N in [3, 6] distribuiti a 360°")
-    print(f"       - Clearances garantite: drone >= 0.85m, target >= 0.80m, inter-pilastro >= 1.60m (gap libero >= 1.0m)")
+    print(f"       - Clearances garantite: drone >= 1.10m, target >= 1.00m, inter-pilastro >= 2.10m (corridoio danger-free >= 0.20m)")
 
     # Test CRN determinism
     s1 = sample_epoch_scenarios(epoch=7, num_samples=3, base_seed=42)

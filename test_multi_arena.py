@@ -132,7 +132,7 @@ def test_multi_arena_runner_isolation_and_parity():
 
         # Independent sonar isolation across slots
         scan_clear = LaserScan(range_min=0.2, range_max=20.0, ranges=[20.0] * 360)
-        scan_hit = LaserScan(range_min=0.2, range_max=20.0, ranges=[20.0] * 359 + [0.35])
+        scan_hit = LaserScan(range_min=0.2, range_max=20.0, ranges=[20.0] * 359 + [0.25])
         multi.slots[0].sonar_callback(scan_clear)
         multi.slots[1].sonar_callback(scan_hit)
         assert not multi.slots[0].collision_detected

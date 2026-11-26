@@ -79,15 +79,15 @@ def test_episode_runner():
     assert np.allclose(node.sonar_normalized, 0.0), f"Open water proximity not zero: {node.sonar_normalized}"
     print('[PASS] Sonar open water baseline verified: all 45 proximity features are exactly 0.0')
 
-    # Crash scan -> 1 beam at 0.30m (< 0.40m collision threshold)
+    # Crash scan -> 1 beam at 0.25m (< 0.26m collision threshold)
     scan_crash = LaserScan()
     scan_crash.range_min = 0.2
     scan_crash.range_max = 20.0
-    scan_crash.ranges = [20.0] * 359 + [0.30]
+    scan_crash.ranges = [20.0] * 359 + [0.25]
     node.sonar_callback(scan_crash)
-    assert node.collision_detected, "Collision not flagged when sonar beam < 0.40m"
-    assert np.max(node.sonar_normalized) > 0.95, f"Crash proximity too low: {np.max(node.sonar_normalized)}"
-    print('[PASS] Sonar obstacle collision detection (<0.40m threshold, max proximity > 0.95) verified')
+    assert node.collision_detected, "Collision not flagged when sonar beam < 0.26m"
+    assert np.max(node.sonar_normalized) > 0.80, f"Crash proximity too low: {np.max(node.sonar_normalized)}"
+    print('[PASS] Sonar obstacle collision detection (<0.26m threshold, hyperbolic max proximity > 0.80) verified')
 
     # Test 6: Fitness computation with collision and proximity penalty
     fit_clean = node.compute_fitness(initial_dist=4.0, final_dist=0.2, reached_target=True, steps_taken=30, max_steps=100, collision=False)

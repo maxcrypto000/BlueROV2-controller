@@ -39,9 +39,9 @@ def test_sensor_pipeline():
     raw_scan = LaserScan()
     raw_scan.range_min = 0.2
     raw_scan.range_max = 20.0
-    # Simulate open water (5.0m everywhere except right sector at 0.35m)
+    # Simulate open water (5.0m everywhere except right sector at 0.25m)
     ranges = [5.0] * 360
-    ranges[270] = 0.35  # Right sector collision trigger (<0.4m)
+    ranges[270] = 0.25  # Right sector collision trigger (<0.26m)
     raw_scan.ranges = ranges
     node.sonar_callback(raw_scan)
 
@@ -49,7 +49,7 @@ def test_sensor_pipeline():
     assert len(node.sonar_normalized) == expected_sonar_dim, (
         f'Sonar feature length error: expected {expected_sonar_dim}, got {len(node.sonar_normalized)}'
     )
-    assert node.collision_detected is True, 'Collision detection failed to trigger on 0.35m obstacle!'
+    assert node.collision_detected is True, 'Collision detection failed to trigger on 0.25m obstacle!'
     print(f'[PASS] Sonar pooling: 360 rays -> {len(node.sonar_normalized)} pooled normalized rays')
     print(f'[PASS] Collision detection triggered: {node.collision_detected}')
 

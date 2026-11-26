@@ -164,6 +164,9 @@ def train_es(
     population_size: int = 20,
     alpha: float = 0.02,
     sigma: float = 0.10,
+    alpha_decay: float = 1.0,
+    sigma_decay: float = 1.0,
+    min_sigma: float = 0.02,
     duration: float = 15.0,
     mc_samples: int = 3,
     base_seed: int = 42,
@@ -181,6 +184,9 @@ def train_es(
         population_size=population_size,
         alpha=alpha,
         sigma=sigma,
+        alpha_decay=alpha_decay,
+        sigma_decay=sigma_decay,
+        min_sigma=min_sigma,
         antithetic=True,
         initial_theta=initial_theta,
     )
@@ -203,13 +209,14 @@ def train_es(
         std_pct = 100 - hard_pct
         obstacle_mode_str = f"HARD MIX ({hard_pct}% Hard Blocker/Slalom, {std_pct}% Standard)"
     else:
-        obstacle_mode_str = "3 to 6 Random 360° Pillars (Emergent +1.0m, Free Gap >= 1.0m)"
+        obstacle_mode_str = "3 to 6 Random 360° Pillars (Inter-Pillar >= 2.10m, Danger-Free Gap >= 0.20m)"
 
     print("\n" + "=" * 70)
     print("   SONAR NAVIGATION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
     print("=" * 70)
     print(f"  * Genome Parameters:  {param_count:,} weights & biases")
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
+    print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={alpha_decay}), Sigma={es.sigma:.4f} (decay={sigma_decay}, min={min_sigma})")
     print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {duration:.1f}s")
     print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
     print(f"  * Total Epochs:       {num_epochs}")
@@ -355,6 +362,9 @@ def main():
     parser.add_argument("--seed", type=int, default=42, help="Base random seed for Monte Carlo generation (default 42)")
     parser.add_argument("--alpha", type=float, default=0.02, help="Learning rate (default 0.02)")
     parser.add_argument("--sigma", type=float, default=0.10, help="Exploration noise scale (default 0.10)")
+    parser.add_argument("--alpha-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for alpha (default 1.0)")
+    parser.add_argument("--sigma-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for sigma (default 1.0)")
+    parser.add_argument("--min-sigma", type=float, default=0.02, help="Minimum floor for sigma during annealing (default 0.02)")
     parser.add_argument("--duration", type=float, default=25.0, help="Max rollout duration per episode in seconds")
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
@@ -385,6 +395,9 @@ def main():
             population_size=args.pop_size,
             alpha=args.alpha,
             sigma=args.sigma,
+            alpha_decay=args.alpha_decay,
+            sigma_decay=args.sigma_decay,
+            min_sigma=args.min_sigma,
             duration=args.duration,
             mc_samples=args.mc_samples,
             base_seed=args.seed,
