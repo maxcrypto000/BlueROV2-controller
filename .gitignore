@@ -43,6 +43,8 @@ eval_trajectory.csv
 eval_trajectory.png
 training_curves.png
 bluerov2_3d_viewer.html
+benchmark_*.csv
+benchmark_*.png
 
 # Intermediate Checkpoints and Backups
 checkpoint_*.npy

@@ -122,6 +122,30 @@ services:
     command: python3 evaluate_model.py --seed 35
 
   # ============================================================================
+  # 3B. BENCHMARK: Valutazione statistica multi-episodio (CSV + PNG + report)
+  # ============================================================================
+  benchmark:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_bench
+    network_mode: host
+    ipc: host
+    init: true
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_LOCALHOST_ONLY=1
+      - IGN_IP=127.0.0.1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: python3 benchmark_model.py --model best_model.npy -n 50
+
+  # ============================================================================
   # 4. SHELL: Terminale interattivo per comandi ROS 2 manuali o test
   # ============================================================================
   shell:
