@@ -296,3 +296,42 @@ def sample_epoch_scenarios(
         )
         for i in range(num_samples)
     ]
+
+
+def sample_validation_scenarios(
+    num_episodes: int = 20,
+    start_seed: int = 5000,
+    hard_ratio: float = 0.80,
+    min_dist: float = 3.0,
+    max_dist: float = 5.0,
+    z_min: float = -2.8,
+    z_max: float = -0.5,
+    min_num_obstacles: int = 3,
+    max_num_obstacles: int = 6,
+) -> List[Dict[str, Any]]:
+    """
+    Generates a fixed, deterministic validation set of scenarios on dedicated seeds
+    (default 5000..5019, disjoint from training and benchmark 10000+).
+    First round(num_episodes * hard_ratio) scenarios are hard; the rest are standard.
+    """
+    if num_episodes <= 0:
+        return []
+
+    hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
+    num_hard = int(round(num_episodes * hard_ratio))
+    scenarios: List[Dict[str, Any]] = []
+    for i in range(num_episodes):
+        seed = int(start_seed + i)
+        scen = sample_scenario(
+            seed=seed,
+            min_dist=min_dist,
+            max_dist=max_dist,
+            z_min=z_min,
+            z_max=z_max,
+            min_num_obstacles=min_num_obstacles,
+            max_num_obstacles=max_num_obstacles,
+            hard=(i < num_hard),
+        )
+        scen['seed'] = seed
+        scenarios.append(scen)
+    return scenarios

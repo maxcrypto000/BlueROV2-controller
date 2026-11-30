@@ -9,9 +9,9 @@ import csv
 import os
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
-from sviluppo2.environment import sample_epoch_scenarios
+from sviluppo2.environment import sample_epoch_scenarios, sample_validation_scenarios
 
 
 class EvolutionStrategy:
@@ -50,6 +50,9 @@ class EvolutionStrategy:
 
         self.best_fitness = -np.inf
         self.best_theta = self.theta.copy()
+        self.best_val_success_rate = -1.0
+        self.best_val_fitness = -np.inf
+        self.best_val_theta = self.theta.copy()
         self.generation = 0
 
     def ask(self) -> Tuple[List[np.ndarray], np.ndarray]:
@@ -121,6 +124,9 @@ class EvolutionStrategy:
             'theta': self.theta,
             'best_theta': self.best_theta,
             'best_fitness': self.best_fitness,
+            'best_val_success_rate': self.best_val_success_rate,
+            'best_val_fitness': self.best_val_fitness,
+            'best_val_theta': self.best_val_theta,
             'generation': self.generation,
             'alpha': self.alpha,
             'sigma': self.sigma,
@@ -133,6 +139,9 @@ class EvolutionStrategy:
             self.theta = data['theta'].copy()
             self.best_theta = data.get('best_theta', self.theta).copy()
             self.best_fitness = float(data.get('best_fitness', -np.inf))
+            self.best_val_success_rate = float(data.get('best_val_success_rate', -1.0))
+            self.best_val_fitness = float(data.get('best_val_fitness', -np.inf))
+            self.best_val_theta = data.get('best_val_theta', self.best_theta).copy()
             self.generation = int(data.get('generation', 0))
             self.alpha = float(data.get('alpha', self.alpha))
             self.sigma = float(data.get('sigma', self.sigma))
@@ -144,6 +153,9 @@ class EvolutionStrategy:
             self.theta = weights.copy()
             self.best_theta = weights.copy()
             self.best_fitness = -np.inf
+            self.best_val_success_rate = -1.0
+            self.best_val_fitness = -np.inf
+            self.best_val_theta = weights.copy()
             self.generation = 0
 
 
@@ -156,6 +168,79 @@ def _format_duration(seconds: float) -> str:
     if mins > 0:
         return f"{mins}m {secs:02d}s"
     return f"{secs}s"
+
+
+def evaluate_validation_set(
+    runner,
+    weights: np.ndarray,
+    val_scenarios: List[Dict[str, Any]],
+    duration: float,
+) -> Dict[str, Any]:
+    """
+    Evaluates a single unperturbed policy (`weights`) on the fixed validation set.
+    Runs scenarios in parallel across arenas when MultiArenaRunner.run_scenarios_batch is available.
+    """
+    val_t0 = time.time()
+    num_arenas = getattr(runner, 'num_arenas', 1)
+    use_parallel = hasattr(runner, 'run_scenarios_batch') and num_arenas > 1
+
+    results: List[Dict[str, Any]] = []
+    if use_parallel:
+        for start in range(0, len(val_scenarios), num_arenas):
+            batch = val_scenarios[start : start + num_arenas]
+            batch_res = runner.run_scenarios_batch(
+                weights=weights,
+                scenarios_list=batch,
+                max_duration=duration,
+            )
+            results.extend(batch_res)
+    else:
+        for scen in val_scenarios:
+            res = runner.run_episode(
+                weights=weights,
+                target_pos=scen['target'],
+                obstacle_positions=scen['obstacles'],
+                max_duration=duration,
+                verbose=False,
+            )
+            results.append(res)
+
+    total = len(results)
+    if total == 0:
+        return {
+            'val_success_rate': 0.0,
+            'val_crash_rate': 0.0,
+            'val_mean_fitness': 0.0,
+            'val_success_count': 0,
+            'val_total': 0,
+            'val_hard_ok': 0,
+            'val_hard_total': 0,
+            'val_std_ok': 0,
+            'val_std_total': 0,
+            'val_sec': time.time() - val_t0,
+        }
+
+    success_count = sum(1 for r in results if r.get('reached_target', False))
+    crash_count = sum(1 for r in results if r.get('collision', False))
+    mean_fitness = float(np.mean([r['total_fitness'] for r in results]))
+
+    hard_pairs = [(s, r) for s, r in zip(val_scenarios, results) if s.get('hard', False)]
+    std_pairs = [(s, r) for s, r in zip(val_scenarios, results) if not s.get('hard', False)]
+    hard_ok = sum(1 for _, r in hard_pairs if r.get('reached_target', False))
+    std_ok = sum(1 for _, r in std_pairs if r.get('reached_target', False))
+
+    return {
+        'val_success_rate': 100.0 * success_count / total,
+        'val_crash_rate': 100.0 * crash_count / total,
+        'val_mean_fitness': mean_fitness,
+        'val_success_count': success_count,
+        'val_total': total,
+        'val_hard_ok': hard_ok,
+        'val_hard_total': len(hard_pairs),
+        'val_std_ok': std_ok,
+        'val_std_total': len(std_pairs),
+        'val_sec': time.time() - val_t0,
+    }
 
 
 def train_es(
@@ -175,6 +260,9 @@ def train_es(
     checkpoint_load_path: str = '',
     hard_ratio: float = 0.0,
     checkpoint_save_path: str = 'checkpoint_latest.npy',
+    val_episodes: int = 20,
+    val_seed: int = 5000,
+    val_hard_ratio: float = 0.80,
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -202,6 +290,23 @@ def train_es(
     is_multi = hasattr(runner, 'run_batch') and num_arenas > 1
     hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
 
+    val_scenarios = (
+        sample_validation_scenarios(
+            num_episodes=val_episodes,
+            start_seed=val_seed,
+            hard_ratio=val_hard_ratio,
+        )
+        if val_episodes > 0
+        else []
+    )
+
+    if val_scenarios:
+        n_val_hard = sum(1 for s in val_scenarios if s.get('hard', False))
+        n_val_std = len(val_scenarios) - n_val_hard
+        val_info_str = f"{len(val_scenarios)} fixed ({n_val_hard} Hard + {n_val_std} Std, seeds {val_seed}..{val_seed + len(val_scenarios) - 1}) on es.theta"
+    else:
+        val_info_str = "DISABLED (legacy training-best selection)"
+
     if hard_ratio >= 1.0:
         obstacle_mode_str = "HARD (100% Blocker + Slalom, 5-6 Pillars)"
     elif hard_ratio > 0.0:
@@ -219,6 +324,7 @@ def train_es(
     print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={alpha_decay}), Sigma={es.sigma:.4f} (decay={sigma_decay}, min={min_sigma})")
     print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {duration:.1f}s")
     print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
+    print(f"  * Validation Set:     {val_info_str}")
     print(f"  * Total Epochs:       {num_epochs}")
     print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.5m]")
     print(f"  * Obstacle Layout:    {obstacle_mode_str}")
@@ -233,7 +339,8 @@ def train_es(
     if csv_mode == 'w':
         csv_writer.writerow([
             'Epoch', 'BestFitnessEpoch', 'MeanFitnessEpoch', 'WorstFitnessEpoch',
-            'GlobalBestFitness', 'Sigma', 'Alpha', 'DurationSec'
+            'GlobalBestFitness', 'ValSuccessRate', 'ValFitness', 'ValCrashRate',
+            'Sigma', 'Alpha', 'DurationSec'
         ])
     csv_file.flush()
     training_t0 = time.time()
@@ -314,6 +421,37 @@ def train_es(
 
         # Natural gradient update
         stats = es.tell(fitnesses, epsilons)
+
+        val_sr_str = ""
+        val_fit_str = ""
+        val_crash_str = ""
+        is_new_val_best = False
+        val_stats = None
+
+        if val_scenarios:
+            val_stats = evaluate_validation_set(runner, es.theta, val_scenarios, duration)
+            val_sr = val_stats['val_success_rate']
+            val_fit = val_stats['val_mean_fitness']
+            val_crash = val_stats['val_crash_rate']
+            val_sr_str = f"{val_sr:.1f}"
+            val_fit_str = f"{val_fit:.2f}"
+            val_crash_str = f"{val_crash:.1f}"
+
+            # Lexicographic selection: highest ValSuccessRate first, then highest ValFitness on ties
+            is_new_val_best = (
+                (val_sr > es.best_val_success_rate + 1e-9)
+                or (abs(val_sr - es.best_val_success_rate) <= 1e-9 and val_fit > es.best_val_fitness)
+            )
+            if is_new_val_best:
+                es.best_val_success_rate = val_sr
+                es.best_val_fitness = val_fit
+                es.best_val_theta = es.theta.copy()
+                np.save(best_model_path, es.best_val_theta)
+            es.best_theta = es.best_val_theta.copy()
+        else:
+            if stats['is_new_best']:
+                np.save(best_model_path, es.best_theta)
+
         epoch_sec = time.time() - epoch_t0
 
         csv_writer.writerow([
@@ -322,13 +460,16 @@ def train_es(
             f"{stats['mean_fitness']:.2f}",
             f"{stats['worst_fitness_epoch']:.2f}",
             f"{stats['global_best_fitness']:.2f}",
+            val_sr_str,
+            val_fit_str,
+            val_crash_str,
             f"{stats['sigma']:.4f}",
             f"{stats['alpha']:.4f}",
             f"{epoch_sec:.1f}",
         ])
         csv_file.flush()
 
-        best_star = " [NEW BEST!]" if stats['is_new_best'] else ""
+        best_star = " [NEW BEST!]" if (not val_scenarios and stats['is_new_best']) else ""
         total_elapsed = time.time() - training_t0
         print(
             f"Epoch {epoch:3d}/{num_epochs:3d} | "
@@ -339,8 +480,19 @@ def train_es(
             f"Sigma: {stats['sigma']:.4f} | Time: {epoch_sec:.1f}s | Total: {_format_duration(total_elapsed)}"
         )
 
-        if stats['is_new_best']:
-            np.save(best_model_path, es.best_theta)
+        if val_stats is not None:
+            val_star = " [NEW BEST VAL!]" if is_new_val_best else ""
+            print(
+                f"  [VAL Ep {epoch:3d}] Succ: {val_stats['val_success_rate']:5.1f}% "
+                f"({val_stats['val_success_count']}/{val_stats['val_total']} | "
+                f"Hard {val_stats['val_hard_ok']}/{val_stats['val_hard_total']}, "
+                f"Std {val_stats['val_std_ok']}/{val_stats['val_std_total']}) | "
+                f"ValFit: {val_stats['val_mean_fitness']:+7.2f} | "
+                f"Crash: {val_stats['val_crash_rate']:5.1f}% | "
+                f"BestVal: {es.best_val_success_rate:5.1f}% ({es.best_val_fitness:+.1f}){val_star} | "
+                f"ValTime: {val_stats['val_sec']:.1f}s",
+                flush=True,
+            )
 
         es.save_checkpoint("/tmp/es_checkpoint_latest.npy")
         es.save_checkpoint(checkpoint_save_path)
@@ -348,7 +500,9 @@ def train_es(
     csv_file.close()
     total_training_sec = time.time() - training_t0
     print("\n" + "=" * 70)
-    print(f"TRAINING COMPLETE! Global Best Fitness: {es.best_fitness:.2f}")
+    print(f"TRAINING COMPLETE! Global Best Train Fitness: {es.best_fitness:.2f}")
+    if val_scenarios:
+        print(f"Best Validation (es.theta): {es.best_val_success_rate:.1f}% Success Rate | ValFitness: {es.best_val_fitness:+.2f}")
     print(f"Total Training Time:  {_format_duration(total_training_sec)} ({total_training_sec:.1f}s)")
     print(f"Best model weights saved to: {best_model_path}")
     print("=" * 70 + "\n")
@@ -372,6 +526,9 @@ def main():
     parser.add_argument("--checkpoint-out", type=str, default="checkpoint_latest.npy", help="Output path for periodic resume checkpoint")
     parser.add_argument("--hard", action="store_true", help="Enable hard scenario mix (default 75%% hard blocker+slalom, 25%% standard)")
     parser.add_argument("--hard-ratio", type=float, default=None, help="Fraction of hard scenarios per epoch in [0.0, 1.0] (overrides --hard default)")
+    parser.add_argument("--val-episodes", type=int, default=20, help="Number of fixed validation scenarios evaluated on es.theta each epoch (0 to disable, default 20)")
+    parser.add_argument("--val-seed", type=int, default=5000, help="Starting seed for fixed validation set (default 5000)")
+    parser.add_argument("--val-hard-ratio", type=float, default=0.80, help="Fraction of hard scenarios in validation set (default 0.80)")
     parser.add_argument("--num-arenas", type=int, default=1, help="Number of parallel simulation arenas (default 1)")
     parser.add_argument("--arena-spacing", type=float, default=50.0, help="Spacing along X between arenas in meters")
     args = parser.parse_args()
@@ -406,6 +563,9 @@ def main():
             checkpoint_load_path=args.checkpoint,
             hard_ratio=hard_ratio,
             checkpoint_save_path=args.checkpoint_out,
+            val_episodes=args.val_episodes,
+            val_seed=args.val_seed,
+            val_hard_ratio=args.val_hard_ratio,
         )
     finally:
         if hasattr(runner, 'stop_all'):

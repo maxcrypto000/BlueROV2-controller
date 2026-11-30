@@ -188,6 +188,39 @@ class MultiArenaRunner(Node):
 
         return teleport_models_batch(calls, max_workers=min(12, len(calls)))
 
+    def setup_scenarios_per_arena(
+        self,
+        scenarios_list: List[Dict[str, Any]],
+        max_pillars: int = 6,
+    ) -> bool:
+        """
+        Teleports an independent obstacle layout into each active arena simultaneously.
+        Unused pillar slots (< max_pillars) are hidden at z = -100m.
+        """
+        if not scenarios_list:
+            return True
+        if len(scenarios_list) > self.num_arenas:
+            raise ValueError(f'Scenario batch size {len(scenarios_list)} exceeds num_arenas={self.num_arenas}')
+
+        calls: List[Tuple[str, float, float, float, float]] = []
+        for slot, scen in zip(self.slots[: len(scenarios_list)], scenarios_list):
+            obs_arr = np.asarray(scen['obstacles'], dtype=np.float64)
+            if obs_arr.ndim == 1:
+                obs_arr = np.array([obs_arr], dtype=np.float64)
+            n_active = len(obs_arr)
+            ax, ay = slot.origin
+            for i in range(max_pillars):
+                p_name = f'{slot.pillar_prefix}_{i+1}'
+                if i < n_active:
+                    ox, oy, oz = ax + float(obs_arr[i][0]), ay + float(obs_arr[i][1]), float(obs_arr[i][2])
+                else:
+                    ox, oy, oz = ax + 100.0, ay + 100.0, -100.0
+                calls.append((p_name, ox, oy, oz, 0.0))
+                if i == 0 and slot.pillar_prefix == 'obstacle_pillar':
+                    calls.append(('obstacle_pillar', ox, oy, oz, 0.0))
+
+        return teleport_models_batch(calls, max_workers=min(12, len(calls)))
+
     def reset_robots_batch(
         self,
         active_slots: List[ArenaSlot],
@@ -387,6 +420,201 @@ class MultiArenaRunner(Node):
                         linear_vel_body=slot.linear_vel_body,
                         angular_vel_z=slot.angular_vel_z,
                         target_local=self.target_local,
+                        target_ref_range=slot.target_ref_range,
+                    )
+
+                actions = slot.nn.forward(obs)
+                surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
+                slot.motion.send_cmd(surge, sway, heave, yaw)
+                st['total_energy'] += float(surge**2 + sway**2 + heave**2 + yaw**2)
+                st['steps_taken'] += 1
+
+            if all(st['done'] for st in states):
+                break
+
+            step += 1
+
+            if has_sim_clock:
+                safety_deadline = time.time() + 2.0
+                while rclpy.ok() and clock.now().nanoseconds < step_sim_target and time.time() < safety_deadline:
+                    rclpy.spin_once(self, timeout_sec=0.001)
+            else:
+                elapsed_step = time.time() - step_wall_start
+                time.sleep(max(0.0, dt - elapsed_step))
+
+        for slot in active_slots:
+            slot.motion.stop()
+
+        results: List[Dict[str, Any]] = []
+        for st in states:
+            results.append(
+                compute_fitness_metrics(
+                    initial_dist=st['initial_dist'],
+                    final_dist=st['final_dist'],
+                    reached_target=st['reached_target'],
+                    steps_taken=st['steps_taken'],
+                    max_steps=max_steps,
+                    collision=st['collision_occurred'],
+                    surface_breach=st['surface_breach_occurred'],
+                    total_energy=st['total_energy'],
+                    accumulated_progress=st['accumulated_progress'],
+                    min_dist=st['min_dist'],
+                    proximity_penalty=st['accumulated_proximity_penalty'],
+                )
+            )
+        return results
+
+    def run_scenarios_batch(
+        self,
+        weights: np.ndarray,
+        scenarios_list: List[Dict[str, Any]],
+        max_duration: float = 20.0,
+        control_freq: float = 10.0,
+        target_threshold: float = 0.55,
+    ) -> List[Dict[str, Any]]:
+        """
+        Evaluates a single fixed policy (`weights`) across up to `num_arenas` distinct
+        scenarios simultaneously (one scenario per arena). Used for fast parallel validation.
+        """
+        if len(scenarios_list) == 0:
+            return []
+        if len(scenarios_list) > self.num_arenas:
+            raise ValueError(f'Scenario batch size {len(scenarios_list)} exceeds num_arenas={self.num_arenas}')
+
+        active_slots = self.slots[: len(scenarios_list)]
+        for slot in active_slots:
+            slot.nn.set_weights_flat(weights)
+        for idle_slot in self.slots[len(scenarios_list) :]:
+            idle_slot.motion.stop()
+
+        targets: List[np.ndarray] = []
+        obstacles_list: List[np.ndarray] = []
+        for scen in scenarios_list:
+            targets.append(np.asarray(scen['target'], dtype=np.float64))
+            obs_arr = np.asarray(scen['obstacles'], dtype=np.float64)
+            if obs_arr.ndim == 1:
+                obs_arr = np.array([obs_arr], dtype=np.float64)
+            obstacles_list.append(obs_arr)
+
+        # 1. Teleport per-arena obstacles and reset active robots in parallel
+        self.setup_scenarios_per_arena(scenarios_list)
+        self.reset_robots_batch(active_slots, 0.0, 0.0, -1.0, 0.0)
+        self.wait_for_sensors(active_slots, timeout=15.0)
+
+        # Safety & danger boundaries identical to run_batch and EpisodeRunner
+        danger_zone_radius = 0.95
+        hard_collision_radius = 0.54
+        surface_warning_z = -0.25
+        surface_breach_z = -0.05
+
+        dt = 1.0 / control_freq
+        max_steps = int(max_duration * control_freq)
+
+        states: List[Dict[str, Any]] = []
+        for slot, tgt, obs_arr in zip(active_slots, targets, obstacles_list):
+            if np.linalg.norm(slot.pos_local[:2]) > 0.8:
+                slot.pos_local = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            init_dist = float(np.linalg.norm(tgt - slot.pos_local))
+            prev_pillar_dists = np.linalg.norm(slot.pos_local[:2] - obs_arr[:, :2], axis=1)
+            states.append({
+                'initial_dist': init_dist,
+                'prev_dist': init_dist,
+                'min_dist': init_dist,
+                'final_dist': init_dist,
+                'accumulated_progress': 0.0,
+                'accumulated_proximity_penalty': 0.0,
+                'prev_pillar_dists': prev_pillar_dists,
+                'total_energy': 0.0,
+                'steps_taken': 0,
+                'done': False,
+                'reached_target': False,
+                'collision_occurred': False,
+                'surface_breach_occurred': False,
+            })
+
+        clock = self.get_clock()
+        use_sim = self.get_parameter('use_sim_time').get_parameter_value().bool_value
+        rclpy.spin_once(self, timeout_sec=0.005)
+        has_sim_clock = use_sim and (clock.now().nanoseconds > 0)
+
+        step = 0
+        while step < max_steps and rclpy.ok():
+            step_wall_start = time.time()
+            if has_sim_clock:
+                step_sim_target = clock.now().nanoseconds + int(dt * 1e9)
+
+            rclpy.spin_once(self, timeout_sec=0.002)
+
+            for slot, st, tgt, obs_arr in zip(active_slots, states, targets, obstacles_list):
+                if st['done']:
+                    continue
+
+                curr_dist = float(np.linalg.norm(tgt - slot.pos_local))
+                step_progress = st['prev_dist'] - curr_dist
+                st['accumulated_progress'] += 150.0 * step_progress
+                st['prev_dist'] = curr_dist
+                st['final_dist'] = curr_dist
+                if curr_dist < st['min_dist']:
+                    st['min_dist'] = curr_dist
+
+                # 1. Early exit: Target reached
+                if curr_dist < target_threshold:
+                    st['reached_target'] = True
+                    st['done'] = True
+                    slot.motion.stop()
+                    continue
+
+                # 2. Pillar repulsive field (Nearest-Obstacle calculation)
+                pillar_dists = np.linalg.norm(slot.pos_local[:2] - obs_arr[:, :2], axis=1)
+                nearest_idx = int(np.argmin(pillar_dists))
+                pillar_dist = float(pillar_dists[nearest_idx])
+
+                if pillar_dist < danger_zone_radius and curr_dist > 0.60:
+                    penetration = min(
+                        1.0,
+                        max(0.0, (danger_zone_radius - pillar_dist) / (danger_zone_radius - hard_collision_radius)),
+                    )
+                    st['accumulated_proximity_penalty'] += 10.0 * (penetration ** 2)
+
+                    step_obs_closing = st['prev_pillar_dists'][nearest_idx] - pillar_dist
+                    if step_obs_closing > 0.0:
+                        st['accumulated_proximity_penalty'] += 50.0 * step_obs_closing
+
+                st['prev_pillar_dists'] = pillar_dists.copy()
+
+                # 3. Soft surface penalty
+                if slot.pos_local[2] > surface_warning_z and curr_dist > 0.60:
+                    surface_penetration = min(
+                        1.0,
+                        max(0.0, (slot.pos_local[2] - surface_warning_z) / (surface_breach_z - surface_warning_z)),
+                    )
+                    st['accumulated_proximity_penalty'] += 15.0 * (surface_penetration ** 2)
+
+                # 4. Early exit: Hard surface breach
+                if slot.pos_local[2] >= surface_breach_z:
+                    st['collision_occurred'] = True
+                    st['surface_breach_occurred'] = True
+                    st['done'] = True
+                    slot.motion.stop()
+                    continue
+
+                # 5. Early exit: Obstacle collision
+                if pillar_dist < hard_collision_radius or (slot.collision_detected and curr_dist > 0.60):
+                    st['collision_occurred'] = True
+                    st['done'] = True
+                    slot.motion.stop()
+                    continue
+
+                # 6. Perception & Inference
+                if slot.nn.input_size == 53:
+                    obs = slot.get_sonar_nav_observation(tgt)
+                else:
+                    obs = build_nav_observation(
+                        pos_local=slot.pos_local,
+                        quat_world=slot.quat_world,
+                        linear_vel_body=slot.linear_vel_body,
+                        angular_vel_z=slot.angular_vel_z,
+                        target_local=tgt,
                         target_ref_range=slot.target_ref_range,
                     )
 
