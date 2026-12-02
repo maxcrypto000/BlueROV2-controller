@@ -60,23 +60,38 @@ def test_episode_runner():
     print(f'[PASS] Compact navigation vector verified with exactly {len(obs_8)} dimensions')
     print(f'[PASS] Sonar + Navigation vector verified with exactly {len(obs_53)} dimensions (Sonar: 45, Versor: 3, Dist: 1, Kin: 4)')
 
-    # Test 4: Neural network forward inference with 53-dim input
-    assert node.nn.input_size == 53, f"NN input size error: expected 53, got {node.nn.input_size}"
-    assert node.nn.param_count == 1860, f"NN param count error: expected 1860, got {node.nn.param_count}"
-    actions = node.nn.forward(obs_53)
+    # Test 4: Default 80-dim 3D synthetic perception & inference (2724 weights)
+    assert node.use_synthetic_perception is True, "Default EpisodeRunner should enable 3D synthetic perception"
+    assert node.nn.input_size == 80, f"NN input size error: expected 80, got {node.nn.input_size}"
+    assert node.nn.param_count == 2724, f"NN param count error: expected 2724, got {node.nn.param_count}"
+    obs_80 = node.get_synthetic_3d_observation(node.target_world)
+    assert obs_80.shape == (80,), f"3D synthetic obs error: expected (80,), got {obs_80.shape}"
+    actions_80 = node.nn.forward(obs_80)
+    assert actions_80.shape == (4,), f"Action output shape error: {actions_80.shape}"
+    assert np.all(actions_80 >= -1.0) and np.all(actions_80 <= 1.0), "Actions outside [-1.0, 1.0]"
+    print(f'[PASS] 3D Synthetic MLP ({node.nn.input_size} in, {node.nn.param_count} weights) forward inference output: {actions_80.round(3)}')
+
+    # Test 4b: Legacy 53-dim Sonar mode backward compatibility (1860 weights)
+    legacy_node = EpisodeRunner(node_name='legacy_sonar_check', input_size=53)
+    assert legacy_node.use_synthetic_perception is False
+    assert legacy_node.nn.input_size == 53, f"NN input size error: expected 53, got {legacy_node.nn.input_size}"
+    assert legacy_node.nn.param_count == 1860, f"NN param count error: expected 1860, got {legacy_node.nn.param_count}"
+    legacy_node.odom_callback(odom_msg)
+    legacy_node.sonar_callback(scan_msg)
+    actions = legacy_node.nn.forward(obs_53)
     assert actions.shape == (4,), f"Action output shape error: {actions.shape}"
     assert np.all(actions >= -1.0) and np.all(actions <= 1.0), "Actions outside [-1.0, 1.0]"
-    print(f'[PASS] Sonar-Avoidance MLP ({node.nn.param_count} weights) forward inference output: {actions.round(3)}')
+    print(f'[PASS] Legacy Sonar-Avoidance MLP ({legacy_node.nn.param_count} weights) forward inference output: {actions.round(3)}')
 
-    # Test 5: Collision detection logic & Proximity semantics
+    # Test 5: Collision detection logic & Proximity semantics on legacy sonar node
     # Clean open water scan -> collision_detected should be False and proximity should be 0.0
     scan_open = LaserScan()
     scan_open.range_min = 0.2
     scan_open.range_max = 20.0
     scan_open.ranges = [20.0] * 360
-    node.sonar_callback(scan_open)
-    assert not node.collision_detected, "Collision falsely flagged on 20.0m scan"
-    assert np.allclose(node.sonar_normalized, 0.0), f"Open water proximity not zero: {node.sonar_normalized}"
+    legacy_node.sonar_callback(scan_open)
+    assert not legacy_node.collision_detected, "Collision falsely flagged on 20.0m scan"
+    assert np.allclose(legacy_node.sonar_normalized, 0.0), f"Open water proximity not zero: {legacy_node.sonar_normalized}"
     print('[PASS] Sonar open water baseline verified: all 45 proximity features are exactly 0.0')
 
     # Crash scan -> 1 beam at 0.25m (< 0.26m collision threshold)
@@ -84,10 +99,11 @@ def test_episode_runner():
     scan_crash.range_min = 0.2
     scan_crash.range_max = 20.0
     scan_crash.ranges = [20.0] * 359 + [0.25]
-    node.sonar_callback(scan_crash)
-    assert node.collision_detected, "Collision not flagged when sonar beam < 0.26m"
-    assert np.max(node.sonar_normalized) > 0.80, f"Crash proximity too low: {np.max(node.sonar_normalized)}"
+    legacy_node.sonar_callback(scan_crash)
+    assert legacy_node.collision_detected, "Collision not flagged when sonar beam < 0.26m"
+    assert np.max(legacy_node.sonar_normalized) > 0.80, f"Crash proximity too low: {np.max(legacy_node.sonar_normalized)}"
     print('[PASS] Sonar obstacle collision detection (<0.26m threshold, hyperbolic max proximity > 0.80) verified')
+    legacy_node.destroy_node()
 
     # Test 6: Fitness computation with collision and proximity penalty
     fit_clean = node.compute_fitness(initial_dist=4.0, final_dist=0.2, reached_target=True, steps_taken=30, max_steps=100, collision=False)

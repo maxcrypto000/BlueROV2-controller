@@ -138,6 +138,7 @@ class SensorNode(Node):
         namespace: str = 'bluerov2',
         arena_origin: Tuple[float, float] = (0.0, 0.0),
         subscribe_camera: bool = True,
+        subscribe_sonar: bool = True,
     ):
         overrides = [rclpy.parameter.Parameter('use_sim_time', rclpy.parameter.Parameter.Type.BOOL, use_sim_time)]
         super().__init__(node_name, parameter_overrides=overrides)
@@ -177,7 +178,10 @@ class SensorNode(Node):
         self.has_odom = False
 
         # Subscriptions (namespaced)
-        self.sonar_sub = self.create_subscription(LaserScan, f'/{self.namespace}/sonar', self.sonar_callback, 10)
+        if subscribe_sonar:
+            self.sonar_sub = self.create_subscription(LaserScan, f'/{self.namespace}/sonar', self.sonar_callback, 10)
+        else:
+            self.sonar_sub = None
         if subscribe_camera:
             self.image_sub = self.create_subscription(Image, f'/{self.namespace}/image', self.image_callback, 10)
         else:

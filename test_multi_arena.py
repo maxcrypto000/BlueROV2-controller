@@ -63,86 +63,153 @@ def test_arena_configs_and_sdf():
             for k in range(1, 7):
                 assert f'<model name="arena{a}_obstacle_pillar_{k}">' in sdf4, f'Missing arena{a}_obstacle_pillar_{k}'
         assert '<pose>151.600 0.000 -1.500 0 0 0</pose>' in sdf4
-    print('[PASS] generate_world_sdf validated for both num_arenas=1 and num_arenas=4 (24 pillars)')
+        assert 'ignition-gazebo-sensors-system' in sdf4
+        assert 'ignition-gazebo-imu-system' in sdf4
 
-    # Test full ROS 2 launch expansion for num_arenas=4, camera=false (without spawning Gazebo processes)
+        sdf_nosens_path = os.path.join(tmpdir, 'world_nosens.sdf')
+        mod.generate_world_sdf(sdf_nosens_path, num_arenas=4, arena_spacing=50.0, obstacle=False, sensors=False)
+        with open(sdf_nosens_path, 'r', encoding='utf-8') as f:
+            sdf_ns = f.read()
+        assert 'ignition-gazebo-sensors-system' not in sdf_ns
+        assert 'ignition-gazebo-imu-system' not in sdf_ns
+        assert 'obstacle_pillar' not in sdf_ns
+    print('[PASS] generate_world_sdf validated for num_arenas=1, num_arenas=4, and sensors=False/obstacle=False')
+
+    # Test full ROS 2 launch expansion for num_arenas=4 (without spawning Gazebo processes)
     import launch
     from launch.actions import ExecuteLocal, GroupAction, IncludeLaunchDescription, OpaqueFunction, SetLaunchConfiguration
     from launch.launch_description_sources import PythonLaunchDescriptionSource
 
-    ctx = launch.LaunchContext()
-    ld_source = PythonLaunchDescriptionSource(launch_path)
-    inc = IncludeLaunchDescription(
-        ld_source,
-        launch_arguments={'num_arenas': '4', 'camera': 'false', 'gui': 'false'}.items(),
-    )
-
-    def _expand(actions):
+    def _expand(actions, ctx):
         collected = []
         for act in actions:
             collected.append(act)
             if isinstance(act, launch.LaunchDescription):
-                collected.extend(_expand(act.entities))
+                collected.extend(_expand(act.entities, ctx))
             elif isinstance(act, ExecuteLocal):
                 # Leaf action (Node / ExecuteProcess): collect without executing OS process
                 continue
             elif isinstance(act, (IncludeLaunchDescription, OpaqueFunction, GroupAction)):
                 sub = act.visit(ctx)
                 if sub:
-                    collected.extend(_expand(sub))
+                    collected.extend(_expand(sub, ctx))
             elif hasattr(act, 'execute') and not isinstance(act, (launch.actions.DeclareLaunchArgument, SetLaunchConfiguration)):
                 try:
                     sub = act.visit(ctx)
                     if sub:
-                        collected.extend(_expand(sub))
+                        collected.extend(_expand(sub, ctx))
                 except Exception:
                     pass
             elif isinstance(act, (launch.actions.DeclareLaunchArgument, SetLaunchConfiguration)):
                 act.visit(ctx)
         return collected
 
-    expanded = _expand([inc])
-    type_names = [type(a).__name__ for a in expanded]
+    # Case A: sensors:=true, obstacle:=true
+    ctx_full = launch.LaunchContext()
+    inc_full = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(launch_path),
+        launch_arguments={
+            'num_arenas': '4',
+            'camera': 'false',
+            'sensors': 'true',
+            'obstacle': 'true',
+            'gui': 'false',
+        }.items(),
+    )
+    expanded_full = _expand([inc_full], ctx_full)
+    type_names = [type(a).__name__ for a in expanded_full]
     node_count = type_names.count('Node')
-    assert node_count >= 16, f'Expected >=16 ROS nodes across 4 arenas (tf/gz/bridges/thruster_manager), got: {node_count} (types: {set(type_names)})'
+    assert node_count >= 16, f'Expected >=16 ROS nodes across 4 arenas, got: {node_count} (types: {set(type_names)})'
     assert os.path.exists('/tmp/open_ocean_target.sdf'), 'Expected /tmp/open_ocean_target.sdf generated during launch expansion'
     with open('/tmp/open_ocean_target.sdf', 'r', encoding='utf-8') as f:
-        runtime_sdf = f.read()
-    assert '<model name="arena4_obstacle_pillar_6">' in runtime_sdf
-    print(f'[PASS] ROS 2 launch expansion for num_arenas=4, camera=false succeeded ({len(expanded)} actions, {node_count} nodes)')
+        runtime_sdf_full = f.read()
+    assert '<model name="arena4_obstacle_pillar_6">' in runtime_sdf_full
+    assert 'ignition-gazebo-sensors-system' in runtime_sdf_full
+    assert 'ignition-gazebo-imu-system' in runtime_sdf_full
+
+    # Case B: sensors:=false, obstacle:=false (synthetic headless training mode)
+    ctx_fast = launch.LaunchContext()
+    inc_fast = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(launch_path),
+        launch_arguments={
+            'num_arenas': '4',
+            'camera': 'false',
+            'sensors': 'false',
+            'obstacle': 'false',
+            'gui': 'false',
+        }.items(),
+    )
+    _expand([inc_fast], ctx_fast)
+    with open('/tmp/open_ocean_target.sdf', 'r', encoding='utf-8') as f:
+        runtime_sdf_fast = f.read()
+    assert 'ignition-gazebo-sensors-system' not in runtime_sdf_fast, 'sensors:=false still emitted sensors plugin'
+    assert 'ignition-gazebo-imu-system' not in runtime_sdf_fast, 'sensors:=false still emitted imu plugin'
+    assert 'obstacle_pillar' not in runtime_sdf_fast, 'obstacle:=false still spawned obstacle pillars'
+    print(f'[PASS] ROS 2 launch expansion validated for both sensors=true/obstacle=true and sensors=false/obstacle=false ({node_count} nodes)')
 
 
 def test_multi_arena_runner_isolation_and_parity():
     rclpy.init()
     multi = MultiArenaRunner(num_arenas=4, arena_spacing=50.0, use_sim_time=False)
+    legacy_multi = MultiArenaRunner(num_arenas=2, arena_spacing=50.0, input_size=53, node_name='legacy_multi_check', use_sim_time=False)
     single = EpisodeRunner(node_name='single_parity_check')
     try:
         assert len(multi.slots) == 4
+        assert multi.use_synthetic_perception is True
+        assert multi.teleport_gazebo_obstacles is False
+        assert multi.nn.input_size == 80 and multi.nn.param_count == 2724
+        assert all(s.sonar_sub is None for s in multi.slots)
         assert multi.slots[1].origin == (50.0, 0.0)
         assert multi.slots[3].origin == (150.0, 0.0)
 
-        # Inject world odometry on slot 1 (origin (50, 0)) -> local pos must be [1.2, -0.5, -1.2]
+        # Inject world odometry on all slots -> wait_for_sensors must succeed with odom-only (no sonar needed!)
         odom = Odometry()
         odom.pose.pose.position = Point(x=51.2, y=-0.5, z=-1.2)
         odom.pose.pose.orientation = Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)
         odom.twist.twist = Twist(linear=Vector3(x=0.3, y=0.0, z=-0.1), angular=Vector3(x=0.0, y=0.0, z=0.05))
-        multi.slots[1].odom_callback(odom)
+        for idx, slot in enumerate(multi.slots):
+            slot_odom = Odometry()
+            slot_odom.pose.pose.position = Point(x=slot.origin[0] + 1.2, y=-0.5, z=-1.2)
+            slot_odom.pose.pose.orientation = Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)
+            slot_odom.twist.twist = Twist(linear=Vector3(x=0.3, y=0.0, z=-0.1), angular=Vector3(x=0.0, y=0.0, z=0.05))
+            if idx == 0:
+                continue
+            slot.odom_callback(slot_odom)
+        assert not multi.wait_for_sensors(slots=multi.slots[:1], timeout=0.05)
+        multi.slots[0].odom_callback(Odometry())
+        assert multi.wait_for_sensors(timeout=0.5), 'wait_for_sensors failed on odom-only synthetic slots'
         assert np.allclose(multi.slots[1].pos_local, np.array([1.2, -0.5, -1.2]), atol=1e-6)
-        assert np.allclose(multi.slots[0].pos_local, np.array([0.0, 0.0, -1.0]), atol=1e-6)
 
-        # Independent sonar isolation across slots
+        # Synthetic 3D observation (80 inputs) & 80->4 forward pass
+        multi.setup_scenario_all_arenas(
+            np.array([3.5, 1.5, -1.5]),
+            np.array([[2.0, -0.5, -1.5], [-1.5, 1.2, -1.5]]),
+        )
+        obs_80 = multi.slots[1].get_synthetic_3d_observation(multi.target_local, multi.obstacles_local)
+        assert obs_80.shape == (80,)
+        act_80 = multi.slots[1].nn.forward(obs_80)
+        assert act_80.shape == (4,) and np.all(act_80 >= -1.0) and np.all(act_80 <= 1.0)
+        print('[PASS] MultiArenaRunner 80-input 3D synthetic perception, odom-only readiness, and skip-teleport verified')
+
+        # Legacy 53-dim sonar isolation & obstacle teleport preservation
+        assert legacy_multi.use_synthetic_perception is False
+        assert legacy_multi.teleport_gazebo_obstacles is True
+        legacy_multi.slots[1].odom_callback(odom)
+        assert np.allclose(legacy_multi.slots[1].pos_local, np.array([1.2, -0.5, -1.2]), atol=1e-6)
+        assert np.allclose(legacy_multi.slots[0].pos_local, np.array([0.0, 0.0, -1.0]), atol=1e-6)
+
         scan_clear = LaserScan(range_min=0.2, range_max=20.0, ranges=[20.0] * 360)
         scan_hit = LaserScan(range_min=0.2, range_max=20.0, ranges=[20.0] * 359 + [0.25])
-        multi.slots[0].sonar_callback(scan_clear)
-        multi.slots[1].sonar_callback(scan_hit)
-        assert not multi.slots[0].collision_detected
-        assert multi.slots[1].collision_detected
+        legacy_multi.slots[0].sonar_callback(scan_clear)
+        legacy_multi.slots[1].sonar_callback(scan_hit)
+        assert not legacy_multi.slots[0].collision_detected
+        assert legacy_multi.slots[1].collision_detected
 
-        obs = multi.slots[1].get_sonar_nav_observation(np.array([3.5, 1.5, -1.5]))
+        obs = legacy_multi.slots[1].get_sonar_nav_observation(np.array([3.5, 1.5, -1.5]))
         assert obs.shape == (53,)
-        act = multi.slots[1].nn.forward(obs)
+        act = legacy_multi.slots[1].nn.forward(obs)
         assert act.shape == (4,) and np.all(act >= -1.0) and np.all(act <= 1.0)
-        print('[PASS] MultiArenaRunner single-node isolation, local coordinates, and 53->4 inference verified')
+        print('[PASS] Legacy MultiArenaRunner 53->4 sonar isolation & teleport flag preserved')
 
         # Fitness parity check across cases
         cases = [
@@ -163,8 +230,10 @@ def test_multi_arena_runner_isolation_and_parity():
         print('================ ALL MULTI-ARENA TESTS PASSED! ================\n')
     finally:
         multi.stop_all()
+        legacy_multi.stop_all()
         single.motion.stop()
         multi.destroy_node()
+        legacy_multi.destroy_node()
         single.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

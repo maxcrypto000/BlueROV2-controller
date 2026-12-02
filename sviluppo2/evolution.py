@@ -349,6 +349,8 @@ def train_es(
     val_episodes: int = 20,
     val_seed: int = 5000,
     val_hard_ratio: float = 0.80,
+    sensor_noise_std: float = 0.02,
+    sensor_dropout_prob: float = 0.03,
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -407,9 +409,19 @@ def train_es(
     else:
         obstacle_mode_str = "3 to 6 Random 360° Pillars (Inter-Pillar >= 2.10m, Danger-Free Gap >= 0.20m)"
 
+    use_synthetic = getattr(runner, 'use_synthetic_perception', False)
+    if use_synthetic:
+        perception_str = (
+            f"3D Synthetic PointCloud -> Spherical Grid 3x24 ({runner.nn.input_size} in, "
+            f"noise={sensor_noise_std:.3f}m, dropout={sensor_dropout_prob:.2f})"
+        )
+    else:
+        perception_str = f"Sonar ({runner.nn.input_size} in)"
+
     print("\n" + "=" * 70)
-    print("   SONAR NAVIGATION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
+    print("   3D PERCEPTION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
     print("=" * 70)
+    print(f"  * Perception Mode:    {perception_str}")
     print(f"  * Genome Parameters:  {param_count:,} weights & biases")
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
     print(f"  * Optimizer/Shaping:  {es.optimizer.upper()} (beta1={es.adam_beta1}, beta2={es.adam_beta2}) | Shaping={es.fitness_shaping.upper()} | L2={es.weight_decay}")
@@ -470,6 +482,9 @@ def train_es(
                         max_duration=duration,
                         teleport_pillars=False,
                         verbose=False,
+                        sensor_noise_std=sensor_noise_std,
+                        sensor_dropout_prob=sensor_dropout_prob,
+                        rng=es.rng,
                     )
                     batch_fits = [r['total_fitness'] for r in batch_res]
                     for k, fit_val in enumerate(batch_fits):
@@ -494,6 +509,9 @@ def train_es(
                         obstacle_positions=scen['obstacles'],
                         max_duration=duration,
                         verbose=False,
+                        sensor_noise_std=sensor_noise_std,
+                        sensor_dropout_prob=sensor_dropout_prob,
+                        rng=es.rng,
                     )
                     candidate_fits.append(res['total_fitness'])
 
@@ -628,6 +646,8 @@ def main():
     parser.add_argument("--val-hard-ratio", type=float, default=0.80, help="Fraction of hard scenarios in validation set (default 0.80)")
     parser.add_argument("--num-arenas", type=int, default=1, help="Number of parallel simulation arenas (default 1)")
     parser.add_argument("--arena-spacing", type=float, default=50.0, help="Spacing along X between arenas in meters")
+    parser.add_argument("--sensor-noise", type=float, default=0.02, help="Gaussian range noise std (m) on synthetic 3D point cloud during training (0 to disable, default 0.02)")
+    parser.add_argument("--sensor-dropout", type=float, default=0.03, help="Random ray/point dropout probability during training (0 to disable, default 0.03)")
     args = parser.parse_args()
 
     hard_ratio = float(np.clip(args.hard_ratio, 0.0, 1.0)) if args.hard_ratio is not None else (0.75 if args.hard else 0.0)
@@ -640,7 +660,7 @@ def main():
     if args.num_arenas > 1:
         runner = MultiArenaRunner(num_arenas=args.num_arenas, arena_spacing=args.arena_spacing)
     else:
-        runner = EpisodeRunner()
+        runner = EpisodeRunner(subscribe_camera=False, teleport_gazebo_obstacles=False)
 
     try:
         train_es(
@@ -668,6 +688,8 @@ def main():
             val_episodes=args.val_episodes,
             val_seed=args.val_seed,
             val_hard_ratio=args.val_hard_ratio,
+            sensor_noise_std=max(0.0, float(args.sensor_noise)),
+            sensor_dropout_prob=float(np.clip(args.sensor_dropout, 0.0, 0.99)),
         )
     finally:
         if hasattr(runner, 'stop_all'):

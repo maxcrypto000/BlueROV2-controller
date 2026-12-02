@@ -17,6 +17,7 @@ from sviluppo2.environment import get_arena_configs
 from sviluppo2.episode_runner import compute_fitness_metrics, teleport_models_batch
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
+from sviluppo2.point_cloud import compute_synthetic_spherical_obs
 from sviluppo2.sensor_node import build_nav_observation, process_sonar_scan
 
 
@@ -30,8 +31,9 @@ class ArenaSlot:
         self,
         parent_node: Node,
         config: Dict[str, Any],
-        input_size: int = 53,
+        input_size: int = 80,
         hidden_size: int = 32,
+        use_synthetic_perception: Optional[bool] = None,
     ):
         self.index = int(config['index'])
         self.namespace = str(config['namespace']).strip('/')
@@ -43,6 +45,10 @@ class ArenaSlot:
         self.default_range_max = 20.0
         self.collision_threshold = 0.26
         self.target_ref_range = 5.0
+
+        self.use_synthetic_perception = (
+            (input_size == 80) if use_synthetic_perception is None else bool(use_synthetic_perception)
+        )
 
         self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
         self.motion = MotionController(node=parent_node, namespace=self.namespace)
@@ -58,9 +64,12 @@ class ArenaSlot:
         self.has_odom = False
 
         # Namespaced subscriptions registered on the shared MultiArenaRunner node
-        self.sonar_sub = parent_node.create_subscription(
-            LaserScan, f'/{self.namespace}/sonar', self.sonar_callback, 10
-        )
+        if not self.use_synthetic_perception:
+            self.sonar_sub = parent_node.create_subscription(
+                LaserScan, f'/{self.namespace}/sonar', self.sonar_callback, 10
+            )
+        else:
+            self.sonar_sub = None
         self.odom_sub = parent_node.create_subscription(
             Odometry, f'/{self.namespace}/odom', self.odom_callback, 10
         )
@@ -105,6 +114,33 @@ class ArenaSlot:
         )
         return np.concatenate([self.sonar_normalized, nav_obs]).astype(np.float64)
 
+    def get_synthetic_3d_observation(
+        self,
+        target_local: np.ndarray,
+        obstacles_local: np.ndarray,
+        noise_std: float = 0.0,
+        dropout_prob: float = 0.0,
+        rng: Optional[Any] = None,
+    ) -> np.ndarray:
+        grid_72, _ = compute_synthetic_spherical_obs(
+            pos_local=self.pos_local,
+            quat_world=self.quat_world,
+            obstacles_local=obstacles_local,
+            range_max=self.default_range_max,
+            noise_std=noise_std,
+            dropout_prob=dropout_prob,
+            rng=rng,
+        )
+        nav_obs = build_nav_observation(
+            pos_local=self.pos_local,
+            quat_world=self.quat_world,
+            linear_vel_body=self.linear_vel_body,
+            angular_vel_z=self.angular_vel_z,
+            target_local=target_local,
+            target_ref_range=self.target_ref_range,
+        )
+        return np.concatenate([grid_72, nav_obs]).astype(np.float64)
+
 
 class MultiArenaRunner(Node):
     """
@@ -115,20 +151,37 @@ class MultiArenaRunner(Node):
         self,
         num_arenas: int = 4,
         arena_spacing: float = 50.0,
-        input_size: int = 53,
+        input_size: int = 80,
         hidden_size: int = 32,
         node_name: str = 'multi_arena_runner',
         use_sim_time: bool = True,
+        use_synthetic_perception: Optional[bool] = None,
+        teleport_gazebo_obstacles: Optional[bool] = None,
     ):
         overrides = [rclpy.parameter.Parameter('use_sim_time', rclpy.parameter.Parameter.Type.BOOL, use_sim_time)]
         super().__init__(node_name, parameter_overrides=overrides)
 
         self.num_arenas = max(1, int(num_arenas))
         self.arena_spacing = float(arena_spacing)
+        self.use_synthetic_perception = (
+            (input_size == 80) if use_synthetic_perception is None else bool(use_synthetic_perception)
+        )
+        self.teleport_gazebo_obstacles = (
+            (not self.use_synthetic_perception)
+            if teleport_gazebo_obstacles is None
+            else bool(teleport_gazebo_obstacles)
+        )
 
         configs = get_arena_configs(self.num_arenas, self.arena_spacing)
         self.slots: List[ArenaSlot] = [
-            ArenaSlot(self, cfg, input_size=input_size, hidden_size=hidden_size) for cfg in configs
+            ArenaSlot(
+                self,
+                cfg,
+                input_size=input_size,
+                hidden_size=hidden_size,
+                use_synthetic_perception=self.use_synthetic_perception,
+            )
+            for cfg in configs
         ]
         # Expose primary network reference for compatibility with train_es initialization
         self.nn = self.slots[0].nn
@@ -136,9 +189,11 @@ class MultiArenaRunner(Node):
         self.target_local = np.array([3.5, 1.5, -1.5], dtype=np.float64)
         self.obstacles_local = np.zeros((0, 3), dtype=np.float64)
 
+        mode_label = 'Synthetic3D' if self.use_synthetic_perception else 'Sonar'
         self.get_logger().info(
             f'=== [MultiArenaRunner] Ready with {self.num_arenas} parallel arenas '
-            f'(spacing={self.arena_spacing:.1f}m, {self.nn.input_size}->{self.nn.hidden_size}->4) ==='
+            f'(spacing={self.arena_spacing:.1f}m, {self.nn.input_size}->{self.nn.hidden_size}->4, '
+            f'mode={mode_label}, teleport_obs={self.teleport_gazebo_obstacles}) ==='
         )
 
     def stop_all(self):
@@ -147,14 +202,18 @@ class MultiArenaRunner(Node):
             slot.motion.stop()
 
     def wait_for_sensors(self, slots: Optional[List[ArenaSlot]] = None, timeout: float = 30.0) -> bool:
-        """Waits until odom and sonar streams are live for the specified slots."""
+        """Waits until required sensor streams are live for the specified slots."""
         target_slots = slots if slots is not None else self.slots
+
+        def _ready(s: ArenaSlot) -> bool:
+            return s.has_odom and (s.has_sonar or s.use_synthetic_perception or s.nn.input_size == 8)
+
         deadline = time.time() + timeout
         while rclpy.ok() and time.time() < deadline:
-            if all(s.has_odom and (s.has_sonar or s.nn.input_size == 8) for s in target_slots):
+            if all(_ready(s) for s in target_slots):
                 return True
             rclpy.spin_once(self, timeout_sec=0.05)
-        return all(s.has_odom and (s.has_sonar or s.nn.input_size == 8) for s in target_slots)
+        return all(_ready(s) for s in target_slots)
 
     def setup_scenario_all_arenas(
         self,
@@ -163,14 +222,15 @@ class MultiArenaRunner(Node):
         max_pillars: int = 6,
     ) -> bool:
         """
-        Teleports the same local obstacle layout into every arena simultaneously in one batch.
-        Unused pillar slots (< max_pillars) are hidden at z = -100m.
+        Updates target/obstacle geometry and, when enabled, teleports pillars into Gazebo.
         """
         self.target_local = np.asarray(target_pos, dtype=np.float64)
         obs_arr = np.asarray(obstacle_positions, dtype=np.float64)
         if obs_arr.ndim == 1:
             obs_arr = np.array([obs_arr], dtype=np.float64)
         self.obstacles_local = obs_arr
+        if not self.teleport_gazebo_obstacles:
+            return True
         n_active = len(obs_arr)
 
         calls: List[Tuple[str, float, float, float, float]] = []
@@ -201,6 +261,8 @@ class MultiArenaRunner(Node):
             return True
         if len(scenarios_list) > self.num_arenas:
             raise ValueError(f'Scenario batch size {len(scenarios_list)} exceeds num_arenas={self.num_arenas}')
+        if not self.teleport_gazebo_obstacles:
+            return True
 
         calls: List[Tuple[str, float, float, float, float]] = []
         for slot, scen in zip(self.slots[: len(scenarios_list)], scenarios_list):
@@ -277,6 +339,9 @@ class MultiArenaRunner(Node):
         target_threshold: float = 0.55,
         teleport_pillars: bool = False,
         verbose: bool = False,
+        sensor_noise_std: float = 0.0,
+        sensor_dropout_prob: float = 0.0,
+        rng: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """
         Executes up to `num_arenas` candidate genomes in parallel on the given scenario.
@@ -404,14 +469,24 @@ class MultiArenaRunner(Node):
                     continue
 
                 # 5. Early exit: Obstacle collision
-                if pillar_dist < hard_collision_radius or (slot.collision_detected and curr_dist > 0.60):
+                if pillar_dist < hard_collision_radius or (
+                    (not slot.use_synthetic_perception) and slot.collision_detected and curr_dist > 0.60
+                ):
                     st['collision_occurred'] = True
                     st['done'] = True
                     slot.motion.stop()
                     continue
 
                 # 6. Perception & Inference
-                if slot.nn.input_size == 53:
+                if slot.nn.input_size == 80 or slot.use_synthetic_perception:
+                    obs = slot.get_synthetic_3d_observation(
+                        self.target_local,
+                        self.obstacles_local,
+                        noise_std=sensor_noise_std,
+                        dropout_prob=sensor_dropout_prob,
+                        rng=rng,
+                    )
+                elif slot.nn.input_size == 53:
                     obs = slot.get_sonar_nav_observation(self.target_local)
                 else:
                     obs = build_nav_observation(
@@ -599,14 +674,24 @@ class MultiArenaRunner(Node):
                     continue
 
                 # 5. Early exit: Obstacle collision
-                if pillar_dist < hard_collision_radius or (slot.collision_detected and curr_dist > 0.60):
+                if pillar_dist < hard_collision_radius or (
+                    (not slot.use_synthetic_perception) and slot.collision_detected and curr_dist > 0.60
+                ):
                     st['collision_occurred'] = True
                     st['done'] = True
                     slot.motion.stop()
                     continue
 
                 # 6. Perception & Inference
-                if slot.nn.input_size == 53:
+                if slot.nn.input_size == 80 or slot.use_synthetic_perception:
+                    obs = slot.get_synthetic_3d_observation(
+                        tgt,
+                        obs_arr,
+                        noise_std=0.0,
+                        dropout_prob=0.0,
+                        rng=None,
+                    )
+                elif slot.nn.input_size == 53:
                     obs = slot.get_sonar_nav_observation(tgt)
                 else:
                     obs = build_nav_observation(

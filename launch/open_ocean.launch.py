@@ -30,6 +30,14 @@ sl.declare_arg('render_engine', default_value='ogre2', description='Rendering en
 sl.declare_arg('num_arenas', default_value='1', description='Number of parallel arenas (1 or 4)')
 sl.declare_arg('arena_spacing', default_value='50.0', description='Distance along X between parallel arenas (m)')
 sl.declare_arg('camera', default_value=True, description='Enable camera ROS-Gazebo bridge (false for faster sonar training)')
+sl.declare_arg('sensors', default_value=True, description='Enable Gazebo IMU & Sensors/OGRE2 plugins (false for fast headless synthetic training)')
+
+
+def _parse_bool(val) -> bool:
+    """Safely parses ROS 2 launch arguments that may arrive as bool or string."""
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ('true', '1', 'yes')
 
 
 def generate_world_sdf(
@@ -44,6 +52,7 @@ def generate_world_sdf(
     render_engine: str = 'ogre2',
     num_arenas: int = 1,
     arena_spacing: float = 50.0,
+    sensors: bool = True,
 ):
     tx, ty, tz = target_pos
     ox, oy, oz = obs_pos
@@ -127,6 +136,14 @@ def generate_world_sdf(
       </link>
     </model>""")
         obstacle_sdf = "\n".join(pillars_xml)
+    sensors_sdf = ""
+    if sensors:
+        sensors_sdf = f"""
+    <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu"/>
+    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
+      <render_engine>{render_engine}</render_engine>
+    </plugin>"""
+
     sdf = f"""<?xml version="1.0" ?>
 <sdf version="1.6">
   <world name="ocean">
@@ -141,11 +158,7 @@ def generate_world_sdf(
 
     <plugin filename="ignition-gazebo-physics-system" name="ignition::gazebo::systems::Physics"/>
     <plugin filename="ignition-gazebo-user-commands-system" name="ignition::gazebo::systems::UserCommands"/>
-    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster"/>
-    <plugin filename="ignition-gazebo-imu-system" name="ignition::gazebo::systems::Imu"/>
-    <plugin filename="ignition-gazebo-sensors-system" name="ignition::gazebo::systems::Sensors">
-      <render_engine>{render_engine}</render_engine>
-    </plugin>
+    <plugin filename="ignition-gazebo-scene-broadcaster-system" name="ignition::gazebo::systems::SceneBroadcaster"/>{sensors_sdf}
     <plugin filename="ignition-gazebo-buoyancy-system" name="ignition::gazebo::systems::Buoyancy">
       <graded_buoyancy>
         <default_density>1000</default_density>
@@ -199,13 +212,13 @@ def generate_world_sdf(
 
 
 def launch_setup():
-    gui = sl.arg('gui')
-    spawn = sl.arg('spawn')
+    gui = _parse_bool(sl.arg('gui'))
+    spawn = _parse_bool(sl.arg('spawn'))
     rtf_arg = float(sl.arg('rtf'))
     tx = float(sl.arg('target_x'))
     ty = float(sl.arg('target_y'))
     tz = float(sl.arg('target_z'))
-    obs_enabled = bool(sl.arg('obstacle'))
+    obs_enabled = _parse_bool(sl.arg('obstacle'))
     ox = float(sl.arg('obs_x'))
     oy = float(sl.arg('obs_y'))
     oz = float(sl.arg('obs_z'))
@@ -214,9 +227,9 @@ def launch_setup():
     render_eng = str(sl.arg('render_engine'))
     num_arenas = int(sl.arg('num_arenas'))
     arena_spacing = float(sl.arg('arena_spacing'))
-    camera_arg = sl.arg('camera')
-    camera_enabled = camera_arg if isinstance(camera_arg, bool) else str(camera_arg).lower() in ('true', '1', 'yes')
+    camera_enabled = _parse_bool(sl.arg('camera'))
     camera_str = 'true' if camera_enabled else 'false'
+    sensors_enabled = _parse_bool(sl.arg('sensors'))
 
     effective_rtf = rtf_arg if rtf_arg >= 0.0 else (1.0 if gui else 0.0)
 
@@ -234,6 +247,7 @@ def launch_setup():
         render_engine=render_eng,
         num_arenas=num_arenas,
         arena_spacing=arena_spacing,
+        sensors=sensors_enabled,
     )
 
     # 2. Launch Gazebo Fortress

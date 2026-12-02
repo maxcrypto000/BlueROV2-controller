@@ -18,6 +18,7 @@ import rclpy
 from visualization_msgs.msg import Marker
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
+from sviluppo2.point_cloud import compute_synthetic_spherical_obs
 from sviluppo2.sensor_node import SensorNode
 
 
@@ -165,22 +166,28 @@ class EpisodeRunner(SensorNode):
     def __init__(
         self,
         node_name: str = 'episode_runner',
-        input_size: int = 53,
+        input_size: int = 80,
         hidden_size: int = 32,
         namespace: str = 'bluerov2',
         arena_origin: Tuple[float, float] = (0.0, 0.0),
         pillar_prefix: str = 'obstacle_pillar',
         subscribe_camera: bool = True,
+        use_synthetic_perception: Optional[bool] = None,
+        teleport_gazebo_obstacles: bool = True,
     ):
+        resolved_synthetic = (input_size == 80) if use_synthetic_perception is None else bool(use_synthetic_perception)
         super().__init__(
             node_name=node_name,
             namespace=namespace,
             arena_origin=arena_origin,
             subscribe_camera=subscribe_camera,
+            subscribe_sonar=(not resolved_synthetic),
         )
         self.pillar_prefix = pillar_prefix
+        self.use_synthetic_perception = resolved_synthetic
+        self.teleport_gazebo_obstacles = bool(teleport_gazebo_obstacles)
 
-        # Policy MLP: 53 inputs (Sonar 45 + Target unit versor 3 + Distance 1 + Kinematics 4) -> 32 hidden -> 4 outputs
+        # Policy MLP: 80 inputs (3x24 Spherical Grid + Target unit versor 3 + Distance 1 + Kinematics 4) -> 32 hidden -> 4 outputs
         self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
 
         # 4-DOF motion controller with feedforward trim
@@ -203,9 +210,37 @@ class EpisodeRunner(SensorNode):
         # 3D Target Marker publisher for RViz visualization
         self.marker_pub = self.create_publisher(Marker, f'/{self.namespace}/target_marker', 10)
 
+        mode_label = '3D Synthetic' if self.use_synthetic_perception else 'Sonar'
         self.get_logger().info(
-            f'=== [EpisodeRunner:{self.namespace}] Sonar Navigation & Obstacle Avoidance Ready ({self.nn.input_size} in, {self.nn.hidden_size} hidden) ==='
+            f'=== [EpisodeRunner:{self.namespace}] {mode_label} Navigation & Obstacle Avoidance Ready '
+            f'({self.nn.input_size} in, {self.nn.hidden_size} hidden, teleport_obs={self.teleport_gazebo_obstacles}) ==='
         )
+
+    def get_synthetic_3d_observation(
+        self,
+        target_world: np.ndarray,
+        obstacles_world: Optional[np.ndarray] = None,
+        noise_std: float = 0.0,
+        dropout_prob: float = 0.0,
+        rng: Optional[Any] = None,
+    ) -> np.ndarray:
+        """
+        Builds the 80-dimensional 3D synthetic observation vector:
+        - 72 Spherical Grid features (3 elevation bands x 24 azimuth sectors)
+        - 8 Navigation features from get_nav_observation
+        """
+        obs_arr = self.obstacles_world if obstacles_world is None else obstacles_world
+        grid_72, _ = compute_synthetic_spherical_obs(
+            pos_local=self.pos_world,
+            quat_world=self.quat_world,
+            obstacles_local=obs_arr,
+            range_max=self.default_range_max,
+            noise_std=noise_std,
+            dropout_prob=dropout_prob,
+            rng=rng,
+        )
+        nav_obs = self.get_nav_observation(target_world)
+        return np.concatenate([grid_72, nav_obs]).astype(np.float64)
 
     def publish_target_marker(self):
         """
@@ -295,6 +330,9 @@ class EpisodeRunner(SensorNode):
         control_freq: float = 10.0,
         target_threshold: float = 0.55,
         verbose: bool = True,
+        sensor_noise_std: float = 0.0,
+        sensor_dropout_prob: float = 0.0,
+        rng: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Runs a 10 Hz closed-loop rollout towards target_pos with multi-obstacle avoidance.
@@ -309,7 +347,8 @@ class EpisodeRunner(SensorNode):
         origin_xy = (float(self.arena_origin[0]), float(self.arena_origin[1]))
         if obstacle_positions is not None:
             self.obstacles_world = np.asarray(obstacle_positions, dtype=np.float64)
-            teleport_obstacles(self.obstacles_world, prefix=self.pillar_prefix, origin=origin_xy)
+            if self.teleport_gazebo_obstacles:
+                teleport_obstacles(self.obstacles_world, prefix=self.pillar_prefix, origin=origin_xy)
             self.obstacle_world = self.obstacles_world[0]
         elif obstacle_pos is not None:
             obs_in = np.asarray(obstacle_pos, dtype=np.float64)
@@ -317,14 +356,16 @@ class EpisodeRunner(SensorNode):
                 self.obstacles_world = obs_in
             else:
                 self.obstacles_world = np.array([obs_in], dtype=np.float64)
-            teleport_obstacles(self.obstacles_world, prefix=self.pillar_prefix, origin=origin_xy)
+            if self.teleport_gazebo_obstacles:
+                teleport_obstacles(self.obstacles_world, prefix=self.pillar_prefix, origin=origin_xy)
             self.obstacle_world = self.obstacles_world[0]
 
         # 1. Reset robot to start position
         self.reset_robot(0.0, 0.0, -1.0, 0.0)
 
         # 2. Ensure initial sensor streams are alive
-        while rclpy.ok() and not (self.has_odom and (self.has_sonar or self.nn.input_size == 8)):
+        need_sonar = (not self.use_synthetic_perception) and (self.nn.input_size != 8)
+        while rclpy.ok() and not (self.has_odom and (self.has_sonar or not need_sonar)):
             rclpy.spin_once(self, timeout_sec=0.05)
 
         # Strictly enforce that initial distance is measured from origin [0, 0, -1]
@@ -430,7 +471,9 @@ class EpisodeRunner(SensorNode):
                 break
 
             # Early exit: Collision detected via geometric hull contact (<0.54m) or Sonar backup (<0.26m) outside target arrival zone
-            if pillar_dist < hard_collision_radius or (self.collision_detected and curr_dist > 0.60):
+            if pillar_dist < hard_collision_radius or (
+                (not self.use_synthetic_perception) and self.collision_detected and curr_dist > 0.60
+            ):
                 collision_occurred = True
                 if verbose:
                     self.get_logger().warn(
@@ -438,8 +481,16 @@ class EpisodeRunner(SensorNode):
                     )
                 break
 
-            # 4. Perception observation (53-dim sonar + navigation vector)
-            if self.nn.input_size == 53:
+            # 4. Perception observation (80-dim 3D synthetic, 53-dim sonar, or 8-dim nav)
+            if self.nn.input_size == 80 or self.use_synthetic_perception:
+                obs = self.get_synthetic_3d_observation(
+                    self.target_world,
+                    self.obstacles_world,
+                    noise_std=sensor_noise_std,
+                    dropout_prob=sensor_dropout_prob,
+                    rng=rng,
+                )
+            elif self.nn.input_size == 53:
                 obs = self.get_sonar_nav_observation(self.target_world)
             else:
                 obs = self.get_nav_observation(self.target_world)
