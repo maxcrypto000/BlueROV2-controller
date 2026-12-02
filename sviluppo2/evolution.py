@@ -14,9 +14,34 @@ import numpy as np
 from sviluppo2.environment import sample_epoch_scenarios, sample_validation_scenarios
 
 
+def compute_centered_ranks(x: np.ndarray) -> np.ndarray:
+    """
+    Maps raw fitness values to centered ranks in [-0.5, +0.5] (Salimans et al., 2017),
+    using average-rank tie handling so equal fitnesses receive identical ranks.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    n = len(x)
+    if n <= 1 or float(np.ptp(x)) < 1e-12:
+        return np.zeros(n, dtype=np.float64)
+
+    order = np.argsort(x)
+    sorted_x = x[order]
+    ranks = np.empty(n, dtype=np.float64)
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and sorted_x[j + 1] == sorted_x[i]:
+            j += 1
+        avg_rank = 0.5 * (i + j)
+        ranks[order[i : j + 1]] = avg_rank
+        i = j + 1
+    return (ranks / (n - 1)) - 0.5
+
+
 class EvolutionStrategy:
     """
-    OpenAI Evolution Strategy optimizer with antithetic sampling and Z-score normalization.
+    OpenAI Evolution Strategy (Salimans et al., 2017) with antithetic sampling,
+    centered rank fitness shaping, Adam optimizer, and L2 weight decay.
     """
 
     def __init__(
@@ -24,11 +49,17 @@ class EvolutionStrategy:
         param_count: int,
         population_size: int = 20,
         alpha: float = 0.02,
-        sigma: float = 0.10,
+        sigma: float = 0.05,
         alpha_decay: float = 1.0,
         sigma_decay: float = 1.0,
         min_sigma: float = 0.02,
         antithetic: bool = True,
+        optimizer: str = 'adam',
+        fitness_shaping: str = 'rank',
+        weight_decay: float = 0.005,
+        adam_beta1: float = 0.9,
+        adam_beta2: float = 0.999,
+        adam_eps: float = 1e-8,
         initial_theta: Optional[np.ndarray] = None,
         seed: Optional[int] = None,
     ):
@@ -40,6 +71,17 @@ class EvolutionStrategy:
         self.sigma_decay = float(sigma_decay)
         self.min_sigma = float(min_sigma)
         self.antithetic = antithetic
+        self.optimizer = str(optimizer).lower()
+        self.fitness_shaping = str(fitness_shaping).lower()
+        self.weight_decay = max(0.0, float(weight_decay))
+        self.adam_beta1 = float(adam_beta1)
+        self.adam_beta2 = float(adam_beta2)
+        self.adam_eps = float(adam_eps)
+
+        if self.optimizer not in ('adam', 'sgd'):
+            raise ValueError(f"Unsupported optimizer '{self.optimizer}'; expected 'adam' or 'sgd'")
+        if self.fitness_shaping not in ('rank', 'zscore'):
+            raise ValueError(f"Unsupported fitness_shaping '{self.fitness_shaping}'; expected 'rank' or 'zscore'")
 
         self.rng = np.random.RandomState(seed)
 
@@ -47,6 +89,11 @@ class EvolutionStrategy:
             self.theta = initial_theta.astype(np.float64).copy()
         else:
             self.theta = self.rng.randn(param_count).astype(np.float64) * 0.05
+
+        # Adam first/second moment buffers
+        self.m = np.zeros(param_count, dtype=np.float64)
+        self.v = np.zeros(param_count, dtype=np.float64)
+        self.adam_t = 0
 
         self.best_fitness = -np.inf
         self.best_theta = self.theta.copy()
@@ -73,21 +120,21 @@ class EvolutionStrategy:
 
     def tell(self, fitnesses: np.ndarray, epsilons: np.ndarray) -> Dict[str, float]:
         """
-        Updates master genome via natural gradient step.
+        Updates master genome using shaped-fitness ES gradient estimate + L2 weight decay
+        via Adam (default) or SGD.
         """
         fitnesses = np.asarray(fitnesses, dtype=np.float64)
         num_candidates = len(fitnesses)
 
         mean_fit = float(np.mean(fitnesses))
         std_fit = float(np.std(fitnesses))
-        if std_fit < 1e-6:
-            std_fit = 1e-6
 
-        # Z-score normalization
-        norm_fitness = (fitnesses - mean_fit) / std_fit
-
-        # Natural gradient estimate
-        grad_estimate = np.dot(norm_fitness, epsilons) / num_candidates
+        # 1. Fitness shaping (centered ranks in [-0.5, +0.5] or legacy Z-score)
+        if self.fitness_shaping == 'rank':
+            shaped_fitness = compute_centered_ranks(fitnesses)
+        else:
+            safe_std = std_fit if std_fit >= 1e-6 else 1e-6
+            shaped_fitness = (fitnesses - mean_fit) / safe_std
 
         # Record best individual before update
         epoch_best_idx = int(np.argmax(fitnesses))
@@ -98,8 +145,22 @@ class EvolutionStrategy:
             self.best_fitness = epoch_best_fit
             self.best_theta = (self.theta + self.sigma * epsilons[epoch_best_idx]).copy()
 
-        # Natural gradient master update (pure ES as in controllore2)
-        step = (self.alpha / self.sigma) * grad_estimate
+        # 2. Ascent gradient estimate + L2 weight decay (Salimans et al., 2017)
+        grad = np.dot(shaped_fitness, epsilons) / (num_candidates * self.sigma)
+        if self.weight_decay > 0.0:
+            grad = grad - (self.weight_decay * self.theta)
+
+        # 3. Master genome update (Adam or SGD)
+        if self.optimizer == 'adam':
+            self.adam_t += 1
+            self.m = self.adam_beta1 * self.m + (1.0 - self.adam_beta1) * grad
+            self.v = self.adam_beta2 * self.v + (1.0 - self.adam_beta2) * (grad ** 2)
+            m_hat = self.m / (1.0 - (self.adam_beta1 ** self.adam_t))
+            v_hat = self.v / (1.0 - (self.adam_beta2 ** self.adam_t))
+            step = self.alpha * m_hat / (np.sqrt(v_hat) + self.adam_eps)
+        else:
+            step = self.alpha * grad
+
         self.theta += step
 
         # Parameter annealing (constant if decay=1.0)
@@ -130,6 +191,12 @@ class EvolutionStrategy:
             'generation': self.generation,
             'alpha': self.alpha,
             'sigma': self.sigma,
+            'm': self.m,
+            'v': self.v,
+            'adam_t': self.adam_t,
+            'optimizer': self.optimizer,
+            'fitness_shaping': self.fitness_shaping,
+            'weight_decay': self.weight_decay,
         })
 
     def load_checkpoint(self, path: str):
@@ -145,6 +212,17 @@ class EvolutionStrategy:
             self.generation = int(data.get('generation', 0))
             self.alpha = float(data.get('alpha', self.alpha))
             self.sigma = float(data.get('sigma', self.sigma))
+
+            saved_m = data.get('m', None)
+            saved_v = data.get('v', None)
+            if saved_m is not None and saved_v is not None and len(saved_m) == self.param_count:
+                self.m = np.asarray(saved_m, dtype=np.float64).copy()
+                self.v = np.asarray(saved_v, dtype=np.float64).copy()
+                self.adam_t = int(data.get('adam_t', 0))
+            else:
+                self.m = np.zeros(self.param_count, dtype=np.float64)
+                self.v = np.zeros(self.param_count, dtype=np.float64)
+                self.adam_t = 0
         else:
             # Raw weights array (e.g. best_model.npy)
             weights = raw.astype(np.float64)
@@ -156,6 +234,9 @@ class EvolutionStrategy:
             self.best_val_success_rate = -1.0
             self.best_val_fitness = -np.inf
             self.best_val_theta = weights.copy()
+            self.m = np.zeros(self.param_count, dtype=np.float64)
+            self.v = np.zeros(self.param_count, dtype=np.float64)
+            self.adam_t = 0
             self.generation = 0
 
 
@@ -248,10 +329,15 @@ def train_es(
     num_epochs: int = 30,
     population_size: int = 20,
     alpha: float = 0.02,
-    sigma: float = 0.10,
+    sigma: float = 0.05,
     alpha_decay: float = 1.0,
     sigma_decay: float = 1.0,
     min_sigma: float = 0.02,
+    optimizer: str = 'adam',
+    fitness_shaping: str = 'rank',
+    weight_decay: float = 0.005,
+    adam_beta1: float = 0.9,
+    adam_beta2: float = 0.999,
     duration: float = 15.0,
     mc_samples: int = 3,
     base_seed: int = 42,
@@ -276,6 +362,11 @@ def train_es(
         sigma_decay=sigma_decay,
         min_sigma=min_sigma,
         antithetic=True,
+        optimizer=optimizer,
+        fitness_shaping=fitness_shaping,
+        weight_decay=weight_decay,
+        adam_beta1=adam_beta1,
+        adam_beta2=adam_beta2,
         initial_theta=initial_theta,
     )
 
@@ -321,6 +412,7 @@ def train_es(
     print("=" * 70)
     print(f"  * Genome Parameters:  {param_count:,} weights & biases")
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
+    print(f"  * Optimizer/Shaping:  {es.optimizer.upper()} (beta1={es.adam_beta1}, beta2={es.adam_beta2}) | Shaping={es.fitness_shaping.upper()} | L2={es.weight_decay}")
     print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={alpha_decay}), Sigma={es.sigma:.4f} (decay={sigma_decay}, min={min_sigma})")
     print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {duration:.1f}s")
     print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
@@ -515,10 +607,15 @@ def main():
     parser.add_argument("--mc-samples", type=int, default=2, help="Number of Monte Carlo target scenarios per candidate (default 2)")
     parser.add_argument("--seed", type=int, default=42, help="Base random seed for Monte Carlo generation (default 42)")
     parser.add_argument("--alpha", type=float, default=0.02, help="Learning rate (default 0.02)")
-    parser.add_argument("--sigma", type=float, default=0.10, help="Exploration noise scale (default 0.10)")
+    parser.add_argument("--sigma", type=float, default=0.05, help="Exploration noise scale (default 0.05)")
     parser.add_argument("--alpha-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for alpha (default 1.0)")
     parser.add_argument("--sigma-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for sigma (default 1.0)")
     parser.add_argument("--min-sigma", type=float, default=0.02, help="Minimum floor for sigma during annealing (default 0.02)")
+    parser.add_argument("--optimizer", type=str, choices=["adam", "sgd"], default="adam", help="Master genome optimizer (default adam)")
+    parser.add_argument("--fitness-shaping", type=str, choices=["rank", "zscore"], default="rank", help="Fitness shaping method (default rank)")
+    parser.add_argument("--weight-decay", type=float, default=0.005, help="L2 weight decay coefficient (default 0.005, 0 to disable)")
+    parser.add_argument("--adam-beta1", type=float, default=0.9, help="Adam beta1 momentum factor (default 0.9)")
+    parser.add_argument("--adam-beta2", type=float, default=0.999, help="Adam beta2 second-moment factor (default 0.999)")
     parser.add_argument("--duration", type=float, default=25.0, help="Max rollout duration per episode in seconds")
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
@@ -555,6 +652,11 @@ def main():
             alpha_decay=args.alpha_decay,
             sigma_decay=args.sigma_decay,
             min_sigma=args.min_sigma,
+            optimizer=args.optimizer,
+            fitness_shaping=args.fitness_shaping,
+            weight_decay=args.weight_decay,
+            adam_beta1=args.adam_beta1,
+            adam_beta2=args.adam_beta2,
             duration=args.duration,
             mc_samples=args.mc_samples,
             base_seed=args.seed,
