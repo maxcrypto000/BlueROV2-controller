@@ -14,7 +14,13 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import LaserScan
 from sviluppo2.environment import get_arena_configs
-from sviluppo2.episode_runner import compute_fitness_metrics, teleport_models_batch
+from sviluppo2.episode_runner import (
+    SetEntityPose,
+    compute_fitness_metrics,
+    teleport_models_batch,
+    teleport_models_vector,
+    teleport_via_ros_service,
+)
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
 from sviluppo2.point_cloud import compute_synthetic_spherical_obs
@@ -189,6 +195,13 @@ class MultiArenaRunner(Node):
         self.target_local = np.array([3.5, 1.5, -1.5], dtype=np.float64)
         self.obstacles_local = np.zeros((0, 3), dtype=np.float64)
 
+        # Persistent ROS 2 service client for zero-subprocess Gazebo teleportation
+        self.set_pose_client = (
+            self.create_client(SetEntityPose, '/world/ocean/set_pose')
+            if SetEntityPose is not None
+            else None
+        )
+
         mode_label = 'Synthetic3D' if self.use_synthetic_perception else 'Sonar'
         self.get_logger().info(
             f'=== [MultiArenaRunner] Ready with {self.num_arenas} parallel arenas '
@@ -292,19 +305,58 @@ class MultiArenaRunner(Node):
         yaw: float = 0.0,
     ):
         """
-        Stops thrusters, teleports all active robots to their arena origins in parallel,
-        and verifies odometry settlement before starting the batch rollout.
+        Damps residual inertia, stops thrusters, teleports all active robots in a single
+        Gazebo set_pose_vector call, and flushes the OdometryPublisher velocity spike
+        so every candidate starts cleanly from rest at [x, y, z, yaw].
         """
         target_xy = np.array([x, y], dtype=np.float64)
+
+        def is_vel_settled(slot: ArenaSlot) -> bool:
+            return (
+                np.linalg.norm(slot.linear_vel_body[:2]) < 0.12
+                and abs(slot.linear_vel_body[2]) < 0.20
+                and abs(slot.angular_vel_z) < 0.15
+            )
 
         def is_settled(slot: ArenaSlot) -> bool:
             return (
                 slot.has_odom
-                and np.linalg.norm(slot.pos_local[:2] - target_xy) < 0.25
-                and abs(slot.pos_local[2] - z) < 0.20
+                and np.linalg.norm(slot.pos_local[:2] - target_xy) < 0.20
+                and abs(slot.pos_local[2] - z) < 0.15
+                and is_vel_settled(slot)
             )
 
-        for attempt in range(5):
+        # Phase 1: Brief proportional counter-thrust damping on moving robots before teleport
+        if any(s.has_odom and not is_vel_settled(s) for s in active_slots):
+            brake_deadline = time.time() + 0.55
+            while time.time() < brake_deadline and rclpy.ok():
+                all_slow = True
+                for s in active_slots:
+                    if not s.has_odom or is_vel_settled(s):
+                        s.motion.stop()
+                    else:
+                        all_slow = False
+                        v = s.linear_vel_body
+                        wz = s.angular_vel_z
+                        s.motion.send_cmd(
+                            float(np.clip(-0.8 * v[0], -1.0, 1.0)),
+                            float(np.clip(-0.8 * v[1], -1.0, 1.0)),
+                            float(np.clip(-0.8 * v[2], -1.0, 1.0)),
+                            float(np.clip(-0.7 * wz, -1.0, 1.0)),
+                        )
+                if all_slow:
+                    break
+                rclpy.spin_once(self, timeout_sec=0.005)
+
+        # Zero thrusters briefly before teleport
+        stop_deadline = time.time() + 0.04
+        while time.time() < stop_deadline and rclpy.ok():
+            for s in active_slots:
+                s.motion.stop()
+            rclpy.spin_once(self, timeout_sec=0.005)
+
+        # Phase 2 & 3: Persistent ROS 2 SetEntityPose service (zero subprocesses) + odom flush
+        for attempt in range(3):
             pending = [s for s in active_slots if not is_settled(s)] if attempt > 0 else list(active_slots)
             if not pending:
                 return
@@ -313,21 +365,26 @@ class MultiArenaRunner(Node):
                 s.motion.stop()
 
             calls = [(s.namespace, s.origin[0] + x, s.origin[1] + y, z, yaw) for s in pending]
-            teleport_models_batch(calls, max_workers=len(calls))
+            if not teleport_via_ros_service(self, self.set_pose_client, calls, timeout_sec=1.5):
+                teleport_models_vector(calls)
 
             for s in pending:
                 s.reset_buffers()
                 s.has_odom = False
 
-            deadline = time.time() + 1.5
+            deadline = time.time() + 0.6
             while time.time() < deadline and rclpy.ok():
-                rclpy.spin_once(self, timeout_sec=0.02)
+                for s in active_slots:
+                    s.motion.stop()
+                rclpy.spin_once(self, timeout_sec=0.005)
                 if all(is_settled(s) for s in active_slots):
                     return
 
         for s in active_slots:
             if not is_settled(s):
                 s.pos_local = np.array([x, y, z], dtype=np.float64)
+                s.linear_vel_body = np.zeros(3, dtype=np.float64)
+                s.angular_vel_z = 0.0
 
     def run_batch(
         self,

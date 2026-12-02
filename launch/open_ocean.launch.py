@@ -254,12 +254,18 @@ def launch_setup():
     gz_args = "-r" if gui else "-r -s"
     sl.gz_launch(world_path, gz_args)
 
-    # 3. Create clock & ocean current bridges
+    # 3. Create clock, ocean current, and persistent set_pose service bridge
     bridges = [
         GazeboBridge.clock(),
         GazeboBridge('/ocean_current', '/current', 'geometry_msgs/Vector3', GazeboBridge.ros2gz)
     ]
     sl.create_gz_bridge(bridges)
+    sl.node(
+        'ros_gz_bridge',
+        'parameter_bridge',
+        name='set_pose_bridge',
+        arguments=['/world/ocean/set_pose@ros_gz_interfaces/srv/SetEntityPose'],
+    )
 
     # 4. Spawn BlueROV2 + thruster_manager for each arena
     if spawn:

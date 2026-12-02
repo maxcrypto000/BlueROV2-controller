@@ -72,7 +72,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 40 --pop-size 32 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.02 --alpha-decay 0.98 --sigma 0.10 --sigma-decay 0.97 --min-sigma 0.02 --sensor-noise 0.02 --sensor-dropout 0.03
+    command: ros2 run sviluppo2 evolution --epochs 50 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.015 --alpha-decay 1.0 --sigma 0.06 --sigma-decay 1.0 --sensor-noise 0.0 --sensor-dropout 0.0
 
   # ============================================================================
   # 2B. EVOLUTION HARD: Fine-tuning su scenari difficili partendo da best_model.npy
@@ -95,7 +95,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 20 --pop-size 32 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.01 --alpha-decay 0.97 --sigma 0.05 --sigma-decay 0.96 --min-sigma 0.015 --sensor-noise 0.02 --sensor-dropout 0.03 --checkpoint best_model.npy --output best_model_hard.npy --csv training_log_hard.csv --checkpoint-out checkpoint_hard_latest.npy
+    command: ros2 run sviluppo2 evolution --epochs 20 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.008 --alpha-decay 1.0 --sigma 0.04 --sigma-decay 1.0 --sensor-noise 0.02 --sensor-dropout 0.03 --checkpoint best_model.npy --output best_model_hard.npy --csv training_log_hard.csv --checkpoint-out checkpoint_hard_latest.npy
 
   # ============================================================================
   # 3. EVALUATE: Valutazione del miglior modello (genera eval_trajectory.csv/png)

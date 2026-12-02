@@ -16,6 +16,12 @@ from typing import Dict, Any, Optional, Union, List, Tuple
 import numpy as np
 import rclpy
 from visualization_msgs.msg import Marker
+try:
+    from ros_gz_interfaces.msg import Entity as GzEntity
+    from ros_gz_interfaces.srv import SetEntityPose
+except ImportError:
+    GzEntity = None
+    SetEntityPose = None
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
 from sviluppo2.point_cloud import compute_synthetic_spherical_obs
@@ -59,6 +65,97 @@ def teleport_models_batch(calls: List[Tuple[str, float, float, float, float]], m
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(lambda c: teleport_model(c[0], c[1], c[2], c[3], c[4]), calls))
     return all(results)
+
+
+def teleport_models_vector(calls: List[Tuple[str, float, float, float, float]]) -> bool:
+    """
+    Teleports multiple models in a single Gazebo /world/ocean/set_pose_vector call (ignition.msgs.Pose_V),
+    avoiding per-model subprocess overhead. Falls back to teleport_models_batch on error.
+    Each tuple is (model_name, x, y, z, yaw).
+    """
+    if not calls:
+        return True
+    if len(calls) == 1:
+        c = calls[0]
+        return teleport_model(c[0], c[1], c[2], c[3], c[4])
+
+    pose_entries = []
+    for name, x, y, z, yaw in calls:
+        qw = float(np.cos(yaw / 2.0))
+        qz = float(np.sin(yaw / 2.0))
+        pose_entries.append(
+            f'pose: {{name: "{name}", '
+            f'position: {{x: {x:.3f}, y: {y:.3f}, z: {z:.3f}}}, '
+            f'orientation: {{x: 0.0, y: 0.0, z: {qz:.4f}, w: {qw:.4f}}}}}'
+        )
+
+    cmd = [
+        'ign', 'service',
+        '-s', '/world/ocean/set_pose_vector',
+        '--reqtype', 'ignition.msgs.Pose_V',
+        '--reptype', 'ignition.msgs.Boolean',
+        '--timeout', '2000',
+        '--req', ' '.join(pose_entries),
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2.5)
+        if res.returncode == 0 and b'data: true' in res.stdout:
+            return True
+    except Exception:
+        pass
+    return teleport_models_batch(calls, max_workers=len(calls))
+
+
+def teleport_via_ros_service(
+    node,
+    client,
+    calls: List[Tuple[str, float, float, float, float]],
+    timeout_sec: float = 1.5,
+) -> bool:
+    """
+    Teleports one or more Gazebo models asynchronously over a persistent ROS 2
+    /world/ocean/set_pose service bridge (zero ephemeral `ign service` subprocesses).
+    Returns False if the service is unavailable or any request fails/times out.
+    """
+    if not calls:
+        return True
+    if client is None or SetEntityPose is None or GzEntity is None:
+        return False
+    if not client.service_is_ready():
+        if not client.wait_for_service(timeout_sec=0.25):
+            return False
+
+    futures = []
+    for name, x, y, z, yaw in calls:
+        req = SetEntityPose.Request()
+        req.entity.name = str(name)
+        req.entity.type = GzEntity.MODEL
+        req.pose.position.x = float(x)
+        req.pose.position.y = float(y)
+        req.pose.position.z = float(z)
+        req.pose.orientation.x = 0.0
+        req.pose.orientation.y = 0.0
+        req.pose.orientation.z = float(np.sin(yaw / 2.0))
+        req.pose.orientation.w = float(np.cos(yaw / 2.0))
+        futures.append(client.call_async(req))
+
+    deadline = time.time() + float(timeout_sec)
+    while time.time() < deadline and rclpy.ok():
+        if all(f.done() for f in futures):
+            break
+        rclpy.spin_once(node, timeout_sec=0.005)
+
+    if not all(f.done() for f in futures):
+        return False
+
+    for f in futures:
+        try:
+            resp = f.result()
+            if resp is None or not bool(resp.success):
+                return False
+        except Exception:
+            return False
+    return True
 
 
 def teleport_bluerov2(x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0, name: str = "bluerov2") -> bool:
@@ -210,6 +307,13 @@ class EpisodeRunner(SensorNode):
         # 3D Target Marker publisher for RViz visualization
         self.marker_pub = self.create_publisher(Marker, f'/{self.namespace}/target_marker', 10)
 
+        # Persistent ROS 2 service client for zero-subprocess Gazebo teleportation
+        self.set_pose_client = (
+            self.create_client(SetEntityPose, '/world/ocean/set_pose')
+            if SetEntityPose is not None
+            else None
+        )
+
         mode_label = '3D Synthetic' if self.use_synthetic_perception else 'Sonar'
         self.get_logger().info(
             f'=== [EpisodeRunner:{self.namespace}] {mode_label} Navigation & Obstacle Avoidance Ready '
@@ -268,25 +372,71 @@ class EpisodeRunner(SensorNode):
 
     def reset_robot(self, x: float = 0.0, y: float = 0.0, z: float = -1.0, yaw: float = 0.0):
         """
-        Stops thrusters, teleports BlueROV2, and strictly verifies arrival before returning.
+        Damps residual linear/angular inertia, stops thrusters, teleports BlueROV2,
+        and flushes the Gazebo OdometryPublisher finite-difference velocity spike
+        so every episode starts cleanly from rest at [x, y, z, yaw].
         """
-        target_xy = np.array([x, y])
+        target_xy = np.array([x, y], dtype=np.float64)
         wx = float(self.arena_origin[0] + x)
         wy = float(self.arena_origin[1] + y)
-        for _ in range(5):
+
+        def is_vel_settled() -> bool:
+            return (
+                np.linalg.norm(self.linear_vel_body[:2]) < 0.12
+                and abs(self.linear_vel_body[2]) < 0.20
+                and abs(self.angular_vel_z) < 0.15
+            )
+
+        def is_pose_and_vel_settled() -> bool:
+            return (
+                self.has_odom
+                and np.linalg.norm(self.pos_world[:2] - target_xy) < 0.20
+                and abs(self.pos_world[2] - z) < 0.15
+                and is_vel_settled()
+            )
+
+        # Phase 1: Brief proportional counter-thrust damping before teleport (only if moving)
+        if self.has_odom and not is_vel_settled():
+            brake_deadline = time.time() + 0.55
+            while time.time() < brake_deadline and rclpy.ok():
+                v = self.linear_vel_body
+                wz = self.angular_vel_z
+                if is_vel_settled():
+                    break
+                self.motion.send_cmd(
+                    float(np.clip(-0.8 * v[0], -1.0, 1.0)),
+                    float(np.clip(-0.8 * v[1], -1.0, 1.0)),
+                    float(np.clip(-0.8 * v[2], -1.0, 1.0)),
+                    float(np.clip(-0.7 * wz, -1.0, 1.0)),
+                )
+                rclpy.spin_once(self, timeout_sec=0.005)
+
+        # Zero thrusters briefly before teleport
+        stop_deadline = time.time() + 0.04
+        while time.time() < stop_deadline and rclpy.ok():
             self.motion.stop()
-            teleport_bluerov2(wx, wy, z, yaw, name=self.namespace)
+            rclpy.spin_once(self, timeout_sec=0.005)
+
+        # Phase 2 & 3: Teleport via persistent ROS 2 service (fallback to ign CLI) and flush odom spike
+        for _ in range(3):
+            self.motion.stop()
+            call = [(self.namespace, wx, wy, z, yaw)]
+            if not teleport_via_ros_service(self, self.set_pose_client, call, timeout_sec=1.5):
+                teleport_bluerov2(wx, wy, z, yaw, name=self.namespace)
             self.reset_buffers()
             self.has_odom = False
 
-            deadline = time.time() + 1.5
+            deadline = time.time() + 0.6
             while time.time() < deadline and rclpy.ok():
-                rclpy.spin_once(self, timeout_sec=0.02)
-                if self.has_odom and np.linalg.norm(self.pos_world[:2] - target_xy) < 0.25 and abs(self.pos_world[2] - z) < 0.20:
+                self.motion.stop()
+                rclpy.spin_once(self, timeout_sec=0.005)
+                if is_pose_and_vel_settled():
                     return
-        
+
         # Ensure memory state is consistent even if odom packet is delayed
         self.pos_world = np.array([x, y, z], dtype=np.float64)
+        self.linear_vel_body = np.zeros(3, dtype=np.float64)
+        self.angular_vel_z = 0.0
 
     def compute_fitness(
         self,
