@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Open Ocean Launch File for Target-Only BlueROV2 Navigation.
-- Ocean world with glowing green sphere at target position [3.5, 1.5, -1.5]
-- Zero obstacle pillars (no collision contacts)
-- Zero arena walls (free 3D open water)
-- Thruster manager included for /bluerov2/wrench control
-- Auto unthrottled real_time_factor (0.0 headless, 1.0 GUI)
+Gazebo Fortress Open Ocean launch file for BlueROV2 3D navigation.
+
+Supports:
+  - 1 arena (GUI visualization with visual pillars & sensors) or K parallel arenas (headless training)
+  - Optional GPU sensors/IMU disable (sensors:=false) and pillar disable (obstacle:=false) for fast synthetic training
+  - Persistent ROS 2 /world/ocean/set_pose service bridge for low-latency teleportation
+  - Per-arena BlueROV2 + thruster_manager spawning
 """
 
 import os
@@ -104,37 +105,6 @@ def generate_world_sdf(
       </link>
     </model>""")
 
-        if num_arenas <= 1:
-            # Backward compatibility alias for single-obstacle scripts
-            pillars_xml.append(f"""
-    <!-- Backward-compatible alias model for legacy single-pillar scripts -->
-    <model name="obstacle_pillar">
-      <static>true</static>
-      <pose>{ox:.3f} {oy:.3f} {oz:.3f} 0 0 0</pose>
-      <link name="pillar_link">
-        <collision name="pillar_collision">
-          <geometry>
-            <cylinder>
-              <radius>{obs_r:.3f}</radius>
-              <length>{obs_h:.3f}</length>
-            </cylinder>
-          </geometry>
-        </collision>
-        <visual name="pillar_visual">
-          <geometry>
-            <cylinder>
-              <radius>{obs_r:.3f}</radius>
-              <length>{obs_h:.3f}</length>
-            </cylinder>
-          </geometry>
-          <material>
-            <ambient>0.85 0.15 0.15 1.0</ambient>
-            <diffuse>0.85 0.20 0.20 1.0</diffuse>
-            <specular>0.40 0.40 0.40 1.0</specular>
-          </material>
-        </visual>
-      </link>
-    </model>""")
         obstacle_sdf = "\n".join(pillars_xml)
     sensors_sdf = ""
     if sensors:

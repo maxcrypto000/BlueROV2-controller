@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
-Lightweight OpenAI Evolution Strategy (ES) Pipeline for BlueROV2.
-Pure Target Navigation (No Obstacles, No Monte Carlo, Pure Progress Fitness).
+OpenAI Evolution Strategy (ES) training pipeline for BlueROV2 3D obstacle avoidance.
+
+Features:
+  - Antithetic sampling with Common Random Numbers (CRN) across Monte Carlo scenarios
+  - Configurable optimizer (SGD / Adam), fitness shaping (Z-score / Centered Ranks), L2 decay
+  - Fixed validation set evaluated on the central policy (es.theta) at the end of every epoch
+  - Optional synthetic sensor range noise and point dropout for domain randomization
 """
 
 import argparse
@@ -409,14 +414,10 @@ def train_es(
     else:
         obstacle_mode_str = "3 to 6 Random 360° Pillars (Inter-Pillar >= 2.10m, Danger-Free Gap >= 0.20m)"
 
-    use_synthetic = getattr(runner, 'use_synthetic_perception', False)
-    if use_synthetic:
-        perception_str = (
-            f"3D Synthetic PointCloud -> Spherical Grid 3x24 ({runner.nn.input_size} in, "
-            f"noise={sensor_noise_std:.3f}m, dropout={sensor_dropout_prob:.2f})"
-        )
-    else:
-        perception_str = f"Sonar ({runner.nn.input_size} in)"
+    perception_str = (
+        f"3D Synthetic PointCloud -> Spherical Grid 3x24 ({runner.nn.input_size} in, "
+        f"noise={sensor_noise_std:.3f}m, dropout={sensor_dropout_prob:.2f})"
+    )
 
     print("\n" + "=" * 70)
     print("   3D PERCEPTION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
@@ -619,7 +620,7 @@ def train_es(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Target-Only Evolution Strategy for BlueROV2")
+    parser = argparse.ArgumentParser(description="OpenAI Evolution Strategy for BlueROV2 3D Obstacle Avoidance")
     parser.add_argument("--epochs", type=int, default=30, help="Number of training epochs")
     parser.add_argument("--pop-size", type=int, default=24, help="Population size per generation (default 24)")
     parser.add_argument("--mc-samples", type=int, default=2, help="Number of Monte Carlo target scenarios per candidate (default 2)")
@@ -660,7 +661,7 @@ def main():
     if args.num_arenas > 1:
         runner = MultiArenaRunner(num_arenas=args.num_arenas, arena_spacing=args.arena_spacing)
     else:
-        runner = EpisodeRunner(subscribe_camera=False, teleport_gazebo_obstacles=False)
+        runner = EpisodeRunner(teleport_gazebo_obstacles=False)
 
     try:
         train_es(

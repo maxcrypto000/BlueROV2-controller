@@ -44,13 +44,7 @@ def resolve_arena_config(arena_idx: int = 0) -> Dict[str, Any]:
 
 
 def resolve_model_architecture(param_count: int):
-    """Auto-detects network architecture and perception mode from flat weight count."""
-    if param_count == 2724:
-        return 80, 32, True
-    if param_count == 1860:
-        return 53, 32, False
-    if param_count == 420:
-        return 8, 32, False
+    """Returns the standard 3D synthetic policy topology (80 -> 32 -> 4, 2,724 params)."""
     return 80, 32, True
 
 
@@ -84,18 +78,19 @@ def evaluate(
 
     rclpy.init()
     arena_cfg = resolve_arena_config(arena_idx)
-    input_size, hidden_size, use_synthetic = resolve_model_architecture(int(weights.shape[0]))
-    teleport_obs = (not use_synthetic) or (arena_cfg['namespace'] == 'bluerov2')
-    mode_desc = f"3D Synthetic ({input_size} in)" if use_synthetic else f"Sonar/Nav ({input_size} in)"
-    print(f"[ARENA] Modalità rilevata: namespace='{arena_cfg['namespace']}', prefix='{arena_cfg['pillar_prefix']}', origin={arena_cfg['origin']} | Percezione: {mode_desc}")
+    input_size, hidden_size, _ = resolve_model_architecture(int(weights.shape[0]))
+    teleport_obs = (arena_cfg['namespace'] == 'bluerov2')
+    print(
+        f"[ARENA] Modalità rilevata: namespace='{arena_cfg['namespace']}', "
+        f"prefix='{arena_cfg['pillar_prefix']}', origin={arena_cfg['origin']} | "
+        f"Percezione: 3D Synthetic ({input_size} in)"
+    )
     runner = EpisodeRunner(
         input_size=input_size,
         hidden_size=hidden_size,
         namespace=arena_cfg['namespace'],
         arena_origin=arena_cfg['origin'],
         pillar_prefix=arena_cfg['pillar_prefix'],
-        subscribe_camera=False,
-        use_synthetic_perception=use_synthetic,
         teleport_gazebo_obstacles=teleport_obs,
     )
 

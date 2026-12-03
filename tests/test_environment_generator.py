@@ -16,7 +16,7 @@ import sys
 import time
 import numpy as np
 from sviluppo2.environment import sample_scenario, sample_epoch_scenarios
-from sviluppo2.episode_runner import teleport_target, teleport_obstacles, teleport_bluerov2
+from sviluppo2.episode_runner import teleport_model, teleport_obstacles
 
 
 def test_geometric_constraints(num_trials: int = 500) -> bool:
@@ -78,7 +78,7 @@ def run_live_gazebo_teleport(cycles: int = 10, interval: float = 3.0):
     print("=" * 70 + "\n")
 
     # Reset BlueROV2 at origin
-    teleport_bluerov2(0.0, 0.0, -1.0, 0.0)
+    teleport_model("bluerov2", 0.0, 0.0, -1.0, 0.0)
 
     count = 0
     try:
@@ -93,7 +93,6 @@ def run_live_gazebo_teleport(cycles: int = 10, interval: float = 3.0):
             for idx, obs in enumerate(obstacles):
                 print(f"       Pilastro {idx+1}: [{obs[0]:.2f}, {obs[1]:.2f}, {obs[2]:.2f}]")
 
-            teleport_target(target[0], target[1], target[2])
             teleport_obstacles(obstacles)
 
             print(f"       -> Teletrasporto inviato a Gazebo. Attesa {interval}s...\n")

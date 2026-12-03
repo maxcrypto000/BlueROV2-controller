@@ -54,3 +54,4 @@ checkpoint_*.npy
 # Temporary files and logs
 *.log
 guida_ottimizzatori_es.md
+results/

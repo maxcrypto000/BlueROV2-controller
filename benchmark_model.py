@@ -509,12 +509,12 @@ def run_benchmark(
 
     rclpy.init()
     arena_cfg = resolve_arena_config(arena_idx)
-    input_size, hidden_size, use_synthetic = resolve_model_architecture(int(weights.shape[0]))
-    teleport_obs = (not use_synthetic) or (arena_cfg['namespace'] == 'bluerov2')
-    mode_desc = f"3D Synthetic ({input_size} in)" if use_synthetic else f"Sonar/Nav ({input_size} in)"
+    input_size, hidden_size, _ = resolve_model_architecture(int(weights.shape[0]))
+    teleport_obs = (arena_cfg['namespace'] == 'bluerov2')
     print(
         f"[ARENA] Modalita' rilevata: namespace='{arena_cfg['namespace']}', "
-        f"prefix='{arena_cfg['pillar_prefix']}', origin={arena_cfg['origin']} | Percezione: {mode_desc}"
+        f"prefix='{arena_cfg['pillar_prefix']}', origin={arena_cfg['origin']} | "
+        f"Percezione: 3D Synthetic ({input_size} in)"
     )
 
     runner = EpisodeRunner(
@@ -523,8 +523,6 @@ def run_benchmark(
         namespace=arena_cfg['namespace'],
         arena_origin=arena_cfg['origin'],
         pillar_prefix=arena_cfg['pillar_prefix'],
-        subscribe_camera=False,
-        use_synthetic_perception=use_synthetic,
         teleport_gazebo_obstacles=teleport_obs,
     )
 
