@@ -326,33 +326,40 @@ class MultiArenaRunner(Node):
                 and is_vel_settled(slot)
             )
 
-        # Phase 1: Brief proportional counter-thrust damping on moving robots before teleport
+        # Phase 1: Brief proportional counter-thrust damping on moving robots (throttled to ~30 Hz, no queue spam)
         if any(s.has_odom and not is_vel_settled(s) for s in active_slots):
-            brake_deadline = time.time() + 0.55
+            brake_deadline = time.time() + 0.45
+            last_cmd_t = 0.0
+            stopped_once = set()
             while time.time() < brake_deadline and rclpy.ok():
-                all_slow = True
-                for s in active_slots:
-                    if not s.has_odom or is_vel_settled(s):
-                        s.motion.stop()
-                    else:
-                        all_slow = False
-                        v = s.linear_vel_body
-                        wz = s.angular_vel_z
-                        s.motion.send_cmd(
-                            float(np.clip(-0.8 * v[0], -1.0, 1.0)),
-                            float(np.clip(-0.8 * v[1], -1.0, 1.0)),
-                            float(np.clip(-0.8 * v[2], -1.0, 1.0)),
-                            float(np.clip(-0.7 * wz, -1.0, 1.0)),
-                        )
+                all_slow = all((not s.has_odom) or is_vel_settled(s) for s in active_slots)
                 if all_slow:
                     break
+                now_t = time.time()
+                if now_t - last_cmd_t >= 0.03:
+                    for s in active_slots:
+                        if not s.has_odom or is_vel_settled(s):
+                            if s.index not in stopped_once:
+                                s.motion.stop()
+                                stopped_once.add(s.index)
+                        else:
+                            stopped_once.discard(s.index)
+                            v = s.linear_vel_body
+                            wz = s.angular_vel_z
+                            s.motion.send_cmd(
+                                float(np.clip(-0.8 * v[0], -1.0, 1.0)),
+                                float(np.clip(-0.8 * v[1], -1.0, 1.0)),
+                                float(np.clip(-0.8 * v[2], -1.0, 1.0)),
+                                float(np.clip(-0.7 * wz, -1.0, 1.0)),
+                            )
+                    last_cmd_t = now_t
                 rclpy.spin_once(self, timeout_sec=0.005)
 
-        # Zero thrusters briefly before teleport
-        stop_deadline = time.time() + 0.04
+        # Send stop ONCE per slot before teleport and let thruster_manager apply it (no FIFO queue spam)
+        for s in active_slots:
+            s.motion.stop()
+        stop_deadline = time.time() + 0.05
         while time.time() < stop_deadline and rclpy.ok():
-            for s in active_slots:
-                s.motion.stop()
             rclpy.spin_once(self, timeout_sec=0.005)
 
         # Phase 2 & 3: Persistent ROS 2 SetEntityPose service (zero subprocesses) + odom flush
@@ -360,9 +367,6 @@ class MultiArenaRunner(Node):
             pending = [s for s in active_slots if not is_settled(s)] if attempt > 0 else list(active_slots)
             if not pending:
                 return
-
-            for s in active_slots:
-                s.motion.stop()
 
             calls = [(s.namespace, s.origin[0] + x, s.origin[1] + y, z, yaw) for s in pending]
             if not teleport_via_ros_service(self, self.set_pose_client, calls, timeout_sec=1.5):
@@ -372,10 +376,8 @@ class MultiArenaRunner(Node):
                 s.reset_buffers()
                 s.has_odom = False
 
-            deadline = time.time() + 0.6
+            deadline = time.time() + 0.8
             while time.time() < deadline and rclpy.ok():
-                for s in active_slots:
-                    s.motion.stop()
                 rclpy.spin_once(self, timeout_sec=0.005)
                 if all(is_settled(s) for s in active_slots):
                     return
@@ -424,6 +426,14 @@ class MultiArenaRunner(Node):
         for idle_slot in self.slots[len(weights_list) :]:
             idle_slot.motion.stop()
 
+        # 0. Ensure DDS discovery with all active thruster_managers before first batch
+        if any(s.motion.wrench_pub.get_subscription_count() == 0 for s in active_slots):
+            disc_deadline = time.time() + 3.0
+            while time.time() < disc_deadline and rclpy.ok():
+                if all(s.motion.wrench_pub.get_subscription_count() > 0 for s in active_slots):
+                    break
+                rclpy.spin_once(self, timeout_sec=0.02)
+
         # 1. Reset active robots and ensure sensor streams are live
         self.reset_robots_batch(active_slots, 0.0, 0.0, -1.0, 0.0)
         self.wait_for_sensors(active_slots, timeout=15.0)
@@ -471,6 +481,8 @@ class MultiArenaRunner(Node):
                 step_sim_target = clock.now().nanoseconds + int(dt * 1e9)
 
             rclpy.spin_once(self, timeout_sec=0.002)
+            for _ in range(16):
+                rclpy.spin_once(self, timeout_sec=0.0)
 
             for slot, st in zip(active_slots, states):
                 if st['done']:
@@ -628,6 +640,14 @@ class MultiArenaRunner(Node):
                 obs_arr = np.array([obs_arr], dtype=np.float64)
             obstacles_list.append(obs_arr)
 
+        # 0. Ensure DDS discovery with all active thruster_managers before first validation batch
+        if any(s.motion.wrench_pub.get_subscription_count() == 0 for s in active_slots):
+            disc_deadline = time.time() + 3.0
+            while time.time() < disc_deadline and rclpy.ok():
+                if all(s.motion.wrench_pub.get_subscription_count() > 0 for s in active_slots):
+                    break
+                rclpy.spin_once(self, timeout_sec=0.02)
+
         # 1. Teleport per-arena obstacles and reset active robots in parallel
         self.setup_scenarios_per_arena(scenarios_list)
         self.reset_robots_batch(active_slots, 0.0, 0.0, -1.0, 0.0)
@@ -676,6 +696,8 @@ class MultiArenaRunner(Node):
                 step_sim_target = clock.now().nanoseconds + int(dt * 1e9)
 
             rclpy.spin_once(self, timeout_sec=0.002)
+            for _ in range(16):
+                rclpy.spin_once(self, timeout_sec=0.0)
 
             for slot, st, tgt, obs_arr in zip(active_slots, states, targets, obstacles_list):
                 if st['done']:

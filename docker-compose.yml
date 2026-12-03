@@ -22,7 +22,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=false num_arenas:=4 camera:=false sensors:=false obstacle:=false
+    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=false rtf:=4.0 num_arenas:=4 camera:=false sensors:=false obstacle:=false
 
   # ============================================================================
   # 1B. SIMULATION GUI: Simulatore Gazebo 3D Visivo (Finestra su Desktop Remoto)

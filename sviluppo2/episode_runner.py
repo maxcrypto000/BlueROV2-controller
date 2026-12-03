@@ -395,40 +395,42 @@ class EpisodeRunner(SensorNode):
                 and is_vel_settled()
             )
 
-        # Phase 1: Brief proportional counter-thrust damping before teleport (only if moving)
+        # Phase 1: Brief proportional counter-thrust damping before teleport (throttled to ~30 Hz, no queue spam)
         if self.has_odom and not is_vel_settled():
-            brake_deadline = time.time() + 0.55
+            brake_deadline = time.time() + 0.45
+            last_cmd_t = 0.0
             while time.time() < brake_deadline and rclpy.ok():
-                v = self.linear_vel_body
-                wz = self.angular_vel_z
                 if is_vel_settled():
                     break
-                self.motion.send_cmd(
-                    float(np.clip(-0.8 * v[0], -1.0, 1.0)),
-                    float(np.clip(-0.8 * v[1], -1.0, 1.0)),
-                    float(np.clip(-0.8 * v[2], -1.0, 1.0)),
-                    float(np.clip(-0.7 * wz, -1.0, 1.0)),
-                )
+                now_t = time.time()
+                if now_t - last_cmd_t >= 0.03:
+                    v = self.linear_vel_body
+                    wz = self.angular_vel_z
+                    self.motion.send_cmd(
+                        float(np.clip(-0.8 * v[0], -1.0, 1.0)),
+                        float(np.clip(-0.8 * v[1], -1.0, 1.0)),
+                        float(np.clip(-0.8 * v[2], -1.0, 1.0)),
+                        float(np.clip(-0.7 * wz, -1.0, 1.0)),
+                    )
+                    last_cmd_t = now_t
                 rclpy.spin_once(self, timeout_sec=0.005)
 
-        # Zero thrusters briefly before teleport
-        stop_deadline = time.time() + 0.04
+        # Send stop ONCE before teleport and let thruster_manager apply it (no FIFO queue spam)
+        self.motion.stop()
+        stop_deadline = time.time() + 0.05
         while time.time() < stop_deadline and rclpy.ok():
-            self.motion.stop()
             rclpy.spin_once(self, timeout_sec=0.005)
 
         # Phase 2 & 3: Teleport via persistent ROS 2 service (fallback to ign CLI) and flush odom spike
         for _ in range(3):
-            self.motion.stop()
             call = [(self.namespace, wx, wy, z, yaw)]
             if not teleport_via_ros_service(self, self.set_pose_client, call, timeout_sec=1.5):
                 teleport_bluerov2(wx, wy, z, yaw, name=self.namespace)
             self.reset_buffers()
             self.has_odom = False
 
-            deadline = time.time() + 0.6
+            deadline = time.time() + 0.8
             while time.time() < deadline and rclpy.ok():
-                self.motion.stop()
                 rclpy.spin_once(self, timeout_sec=0.005)
                 if is_pose_and_vel_settled():
                     return
@@ -510,6 +512,14 @@ class EpisodeRunner(SensorNode):
                 teleport_obstacles(self.obstacles_world, prefix=self.pillar_prefix, origin=origin_xy)
             self.obstacle_world = self.obstacles_world[0]
 
+        # 0. Ensure DDS discovery with thruster_manager is complete before first episode
+        if self.motion.wrench_pub.get_subscription_count() == 0:
+            disc_deadline = time.time() + 3.0
+            while time.time() < disc_deadline and rclpy.ok():
+                if self.motion.wrench_pub.get_subscription_count() > 0:
+                    break
+                rclpy.spin_once(self, timeout_sec=0.02)
+
         # 1. Reset robot to start position
         self.reset_robot(0.0, 0.0, -1.0, 0.0)
 
@@ -569,8 +579,10 @@ class EpisodeRunner(SensorNode):
             if has_sim_clock:
                 step_sim_target = clock.now().nanoseconds + int(dt * 1e9)
 
-            # Process incoming sensor packets
+            # Drain queued sensor packets so observation uses the freshest odom state
             rclpy.spin_once(self, timeout_sec=0.002)
+            for _ in range(10):
+                rclpy.spin_once(self, timeout_sec=0.0)
 
             curr_dist = float(np.linalg.norm(self.target_world - self.pos_world))
 
