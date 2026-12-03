@@ -329,6 +329,58 @@ def evaluate_validation_set(
     }
 
 
+def _print_training_banner(
+    es: EvolutionStrategy,
+    runner,
+    val_scenarios: List[Dict[str, Any]],
+    config: Dict[str, Any],
+) -> None:
+    """Prints the startup configuration summary banner for an ES training run."""
+    num_arenas = getattr(runner, 'num_arenas', 1)
+    hard_ratio = config['hard_ratio']
+    val_seed = config['val_seed']
+
+    if val_scenarios:
+        n_val_hard = sum(1 for s in val_scenarios if s.get('hard', False))
+        n_val_std = len(val_scenarios) - n_val_hard
+        val_info_str = f"{len(val_scenarios)} fixed ({n_val_hard} Hard + {n_val_std} Std, seeds {val_seed}..{val_seed + len(val_scenarios) - 1}) on es.theta"
+    else:
+        val_info_str = "DISABLED (legacy training-best selection)"
+
+    if hard_ratio >= 1.0:
+        obstacle_mode_str = "HARD (100% Blocker + Slalom, 5-6 Pillars)"
+    elif hard_ratio > 0.0:
+        hard_pct = int(round(hard_ratio * 100))
+        std_pct = 100 - hard_pct
+        obstacle_mode_str = f"HARD MIX ({hard_pct}% Hard Blocker/Slalom, {std_pct}% Standard)"
+    else:
+        obstacle_mode_str = "3 to 6 Random 360° Pillars (Inter-Pillar >= 2.10m, Danger-Free Gap >= 0.20m)"
+
+    perception_str = (
+        f"3D Synthetic PointCloud -> Spherical Grid 3x24 ({runner.nn.input_size} in, "
+        f"noise={config['sensor_noise_std']:.3f}m, dropout={config['sensor_dropout_prob']:.2f})"
+    )
+
+    print("\n" + "=" * 70)
+    print("   3D PERCEPTION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
+    print("=" * 70)
+    print(f"  * Perception Mode:    {perception_str}")
+    print(f"  * Genome Parameters:  {es.param_count:,} weights & biases")
+    print(f"  * Population Size:    {es.population_size} candidates per epoch")
+    print(f"  * Optimizer/Shaping:  {es.optimizer.upper()} (beta1={es.adam_beta1}, beta2={es.adam_beta2}) | Shaping={es.fitness_shaping.upper()} | L2={es.weight_decay}")
+    print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={es.alpha_decay}), Sigma={es.sigma:.4f} (decay={es.sigma_decay}, min={es.min_sigma})")
+    print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {config['duration']:.1f}s")
+    print(f"  * Monte Carlo:        {config['mc_samples']} random target scenarios per candidate (CRN)")
+    print(f"  * Validation Set:     {val_info_str}")
+    print(f"  * Total Epochs:       {config['num_epochs']}")
+    print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.5m]")
+    print(f"  * Obstacle Layout:    {obstacle_mode_str}")
+    print(f"  * Telemetry Log:      {config['csv_log_path']}")
+    print(f"  * Best Model Path:    {config['best_model_path']}")
+    print(f"  * Checkpoint Out:     {config['checkpoint_save_path']}")
+    print("=" * 70 + "\n")
+
+
 def train_es(
     runner,
     num_epochs: int = 30,
@@ -378,6 +430,7 @@ def train_es(
     )
 
     start_epoch = 1
+    #if there is a checkpoint it will start from the weights and last epoch of the chekpoint
     if checkpoint_load_path and os.path.exists(checkpoint_load_path):
         es.load_checkpoint(checkpoint_load_path)
         start_epoch = es.generation + 1
@@ -388,6 +441,7 @@ def train_es(
     is_multi = hasattr(runner, 'run_batch') and num_arenas > 1
     hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
 
+    #create scenarios for the validation set
     val_scenarios = (
         sample_validation_scenarios(
             num_episodes=val_episodes,
@@ -398,45 +452,23 @@ def train_es(
         else []
     )
 
-    if val_scenarios:
-        n_val_hard = sum(1 for s in val_scenarios if s.get('hard', False))
-        n_val_std = len(val_scenarios) - n_val_hard
-        val_info_str = f"{len(val_scenarios)} fixed ({n_val_hard} Hard + {n_val_std} Std, seeds {val_seed}..{val_seed + len(val_scenarios) - 1}) on es.theta"
-    else:
-        val_info_str = "DISABLED (legacy training-best selection)"
-
-    if hard_ratio >= 1.0:
-        obstacle_mode_str = "HARD (100% Blocker + Slalom, 5-6 Pillars)"
-    elif hard_ratio > 0.0:
-        hard_pct = int(round(hard_ratio * 100))
-        std_pct = 100 - hard_pct
-        obstacle_mode_str = f"HARD MIX ({hard_pct}% Hard Blocker/Slalom, {std_pct}% Standard)"
-    else:
-        obstacle_mode_str = "3 to 6 Random 360° Pillars (Inter-Pillar >= 2.10m, Danger-Free Gap >= 0.20m)"
-
-    perception_str = (
-        f"3D Synthetic PointCloud -> Spherical Grid 3x24 ({runner.nn.input_size} in, "
-        f"noise={sensor_noise_std:.3f}m, dropout={sensor_dropout_prob:.2f})"
+    _print_training_banner(
+        es=es,
+        runner=runner,
+        val_scenarios=val_scenarios,
+        config={
+            'num_epochs': num_epochs,
+            'duration': duration,
+            'mc_samples': mc_samples,
+            'hard_ratio': hard_ratio,
+            'val_seed': val_seed,
+            'sensor_noise_std': sensor_noise_std,
+            'sensor_dropout_prob': sensor_dropout_prob,
+            'csv_log_path': csv_log_path,
+            'best_model_path': best_model_path,
+            'checkpoint_save_path': checkpoint_save_path,
+        },
     )
-
-    print("\n" + "=" * 70)
-    print("   3D PERCEPTION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
-    print("=" * 70)
-    print(f"  * Perception Mode:    {perception_str}")
-    print(f"  * Genome Parameters:  {param_count:,} weights & biases")
-    print(f"  * Population Size:    {es.population_size} candidates per epoch")
-    print(f"  * Optimizer/Shaping:  {es.optimizer.upper()} (beta1={es.adam_beta1}, beta2={es.adam_beta2}) | Shaping={es.fitness_shaping.upper()} | L2={es.weight_decay}")
-    print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={alpha_decay}), Sigma={es.sigma:.4f} (decay={sigma_decay}, min={min_sigma})")
-    print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {duration:.1f}s")
-    print(f"  * Monte Carlo:        {mc_samples} random target scenarios per candidate (CRN)")
-    print(f"  * Validation Set:     {val_info_str}")
-    print(f"  * Total Epochs:       {num_epochs}")
-    print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.5m]")
-    print(f"  * Obstacle Layout:    {obstacle_mode_str}")
-    print(f"  * Telemetry Log:      {csv_log_path}")
-    print(f"  * Best Model Path:    {best_model_path}")
-    print(f"  * Checkpoint Out:     {checkpoint_save_path}")
-    print("=" * 70 + "\n")
 
     csv_mode = 'a' if (start_epoch > 1 and os.path.exists(csv_log_path)) else 'w'
     csv_file = open(csv_log_path, mode=csv_mode, newline='', encoding='utf-8')
@@ -453,7 +485,7 @@ def train_es(
     for epoch in range(start_epoch, num_epochs + 1):
         epoch_t0 = time.time()
 
-        # Sample M deterministic scenarios (Target + Obstacles) for this epoch (CRN)
+        # Sample M deterministic scenarios (Target + Obstacles) for this epoch, each clone will run on the same M scenarios
         epoch_scenarios = sample_epoch_scenarios(
             epoch=epoch,
             num_samples=mc_samples,
@@ -463,6 +495,7 @@ def train_es(
 
         # Sample population
         candidates, epsilons = es.ask()
+        # Initialize fitnesses arrays
         fitnesses = np.zeros(len(candidates), dtype=np.float64)
 
         print(f"\n--- Inizio Epoca {epoch:2d}/{num_epochs} ({len(candidates)} candidati x {mc_samples} scenari | {num_arenas} arene) ---", flush=True)
@@ -476,6 +509,7 @@ def train_es(
 
                 for b_start in range(0, len(candidates), num_arenas):
                     batch_end = min(b_start + num_arenas, len(candidates))
+                    #run the episodes at the same time
                     batch_res = runner.run_batch(
                         weights_list=candidates[b_start:batch_end],
                         target_pos=scen['target'],
@@ -499,6 +533,7 @@ def train_es(
                         flush=True,
                     )
 
+            #save the average fitnesses of each clone on all the scenarios (fitness_drone = fintesses_drone / M)
             fitnesses = np.mean(fitness_matrix, axis=1)
         else:
             for p, candidate_theta in enumerate(candidates):

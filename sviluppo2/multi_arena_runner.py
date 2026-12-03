@@ -292,7 +292,7 @@ class MultiArenaRunner(Node):
                     last_cmd_t = now_t
                 rclpy.spin_once(self, timeout_sec=0.005)
 
-        # Send stop ONCE per slot before teleport (no FIFO queue spam)
+        # Send stop once per slot before teleport 
         for s in active_slots:
             s.motion.stop()
         stop_deadline = time.time() + 0.05
@@ -517,8 +517,9 @@ class MultiArenaRunner(Node):
         for slot, weights in zip(active_slots, weights_list):
             slot.nn.set_weights_flat(weights)
         for idle_slot in self.slots[len(weights_list) :]:
-            idle_slot.motion.stop()
+            idle_slot.motion.sto        p()
 
+        #prepare the drones bystopping them, configuring the thruster manager and waiting  for odom
         self._wait_for_wrench_subscribers(active_slots)
         self.reset_robots_batch(active_slots, 0.0, 0.0, -1.0, 0.0)
         self.wait_for_sensors(active_slots, timeout=15.0)
