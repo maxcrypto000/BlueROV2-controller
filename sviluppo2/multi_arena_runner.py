@@ -517,7 +517,7 @@ class MultiArenaRunner(Node):
         for slot, weights in zip(active_slots, weights_list):
             slot.nn.set_weights_flat(weights)
         for idle_slot in self.slots[len(weights_list) :]:
-            idle_slot.motion.sto        p()
+            idle_slot.motion.stop()
 
         #prepare the drones bystopping them, configuring the thruster manager and waiting  for odom
         self._wait_for_wrench_subscribers(active_slots)
