@@ -111,6 +111,52 @@ def generate_world_sdf(
       </link>
     </model>""")
 
+        if num_arenas <= 1:
+            pillars_xml.append(f"""
+    <!-- Visual-only Target Marker (no collision, exact 0.55m arrival zone + surface beacon) -->
+    <model name="target_marker">
+      <static>true</static>
+      <pose>{tx:.3f} {ty:.3f} {tz:.3f} 0 0 0</pose>
+      <link name="target_link">
+        <visual name="target_core">
+          <geometry>
+            <sphere>
+              <radius>0.22</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.10 0.95 0.25 1.0</ambient>
+            <diffuse>0.10 0.95 0.25 1.0</diffuse>
+            <emissive>0.05 0.65 0.15 1.0</emissive>
+          </material>
+        </visual>
+        <visual name="target_halo">
+          <geometry>
+            <sphere>
+              <radius>0.55</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.10 0.95 0.25 0.25</ambient>
+            <diffuse>0.10 0.95 0.25 0.25</diffuse>
+          </material>
+        </visual>
+        <visual name="target_beacon">
+          <pose>0 0 1.5 0 0 0</pose>
+          <geometry>
+            <cylinder>
+              <radius>0.04</radius>
+              <length>3.0</length>
+            </cylinder>
+          </geometry>
+          <material>
+            <ambient>0.10 0.95 0.25 0.70</ambient>
+            <diffuse>0.10 0.95 0.25 0.70</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>""")
+
         obstacle_sdf = "\n".join(pillars_xml)
     sensors_sdf = ""
     if sensors:

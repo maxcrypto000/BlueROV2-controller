@@ -462,6 +462,13 @@ class EpisodeRunner(SensorNode):
                     client=self.set_pose_client,
                 )
 
+        # Move visual-only Gazebo target sphere (if spawned in GUI mode)
+        if self.teleport_gazebo_obstacles and self.namespace == 'bluerov2':
+            tx = origin_xy[0] + float(self.target_world[0])
+            ty = origin_xy[1] + float(self.target_world[1])
+            tz = float(self.target_world[2])
+            teleport_via_ros_service(self, self.set_pose_client, [('target_marker', tx, ty, tz, 0.0)], timeout_sec=0.5)
+
         # Wait for DDS discovery with thruster_manager before first episode
         if self.motion.wrench_pub.get_subscription_count() == 0:
             disc_deadline = time.time() + 3.0
