@@ -165,9 +165,10 @@ def teleport_obstacles(
     """
     obs_arr = np.asarray(obstacles, dtype=np.float64)
     n_active = len(obs_arr)
+    total_slots = max(int(max_pillars), n_active)
     ax, ay = float(origin[0]), float(origin[1])
     calls: List[Tuple[str, float, float, float, float]] = []
-    for i in range(max_pillars):
+    for i in range(total_slots):
         p_name = f'{prefix}_{i + 1}'
         if i < n_active:
             ox, oy, oz = ax + float(obs_arr[i][0]), ay + float(obs_arr[i][1]), float(obs_arr[i][2])
@@ -268,6 +269,7 @@ class EpisodeRunner(SensorNode):
         arena_origin: Tuple[float, float] = (0.0, 0.0),
         pillar_prefix: str = 'obstacle_pillar',
         teleport_gazebo_obstacles: bool = True,
+        max_pillars: int = 6,
     ):
         super().__init__(
             node_name=node_name,
@@ -276,6 +278,7 @@ class EpisodeRunner(SensorNode):
         )
         self.pillar_prefix = pillar_prefix
         self.teleport_gazebo_obstacles = bool(teleport_gazebo_obstacles)
+        self.max_pillars = max(1, int(max_pillars))
 
         # Policy MLP: 80 inputs (72 spherical grid + 8 nav) -> 32 hidden -> 4 outputs
         self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
@@ -452,6 +455,7 @@ class EpisodeRunner(SensorNode):
             if self.teleport_gazebo_obstacles:
                 teleport_obstacles(
                     self.obstacles_world,
+                    max_pillars=max(self.max_pillars, len(self.obstacles_world)),
                     prefix=self.pillar_prefix,
                     origin=origin_xy,
                     node=self,

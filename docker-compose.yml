@@ -141,7 +141,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: python3 evaluate_model.py --seed 100310 --model best_model.npy --hard
+    command: python3 evaluate_model.py --model best_model.npy --map maps/long_forest_18m.json --max-pillars 20
 
   # ============================================================================
   # 3B. BENCHMARK: Valutazione statistica multi-episodio (CSV + PNG + report)

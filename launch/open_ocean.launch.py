@@ -29,6 +29,7 @@ sl.declare_arg('obs_r', default_value='0.3', description='Obstacle radius')
 sl.declare_arg('obs_h', default_value='5.0', description='Obstacle height (emerges +1.0m above surface)')
 sl.declare_arg('render_engine', default_value='ogre2', description='Rendering engine (ogre2 for GPU/EGL or ogre)')
 sl.declare_arg('num_arenas', default_value='1', description='Number of parallel arenas (1 or 4)')
+sl.declare_arg('num_pillars', default_value='6', description='Number of visual obstacle pillars per arena (default 6; increase for large custom maps)')
 sl.declare_arg('arena_spacing', default_value='50.0', description='Distance along X between parallel arenas (m)')
 sl.declare_arg('camera', default_value=True, description='Enable camera ROS-Gazebo bridge (false for faster sonar training)')
 sl.declare_arg('sensors', default_value=True, description='Enable Gazebo IMU & Sensors/OGRE2 plugins (false for fast headless synthetic training)')
@@ -54,6 +55,7 @@ def generate_world_sdf(
     num_arenas: int = 1,
     arena_spacing: float = 50.0,
     sensors: bool = True,
+    num_pillars: int = 6,
 ):
     tx, ty, tz = target_pos
     ox, oy, oz = obs_pos
@@ -68,12 +70,16 @@ def generate_world_sdf(
             (1.8, 1.8, oz),
             (-1.8, -1.8, oz),
         ]
+        total_pillars = max(1, int(num_pillars))
+        while len(default_positions) < total_pillars:
+            default_positions.append((100.0, 100.0, -100.0))
+        pillar_positions = default_positions[:total_pillars]
         arenas = get_arena_configs(num_arenas, arena_spacing)
         pillars_xml = []
         for arena in arenas:
             ax, ay = arena['origin']
             prefix = arena['pillar_prefix']
-            for i, (px, py, pz) in enumerate(default_positions, 1):
+            for i, (px, py, pz) in enumerate(pillar_positions, 1):
                 p_name = f"{prefix}_{i}"
                 pillars_xml.append(f"""
     <!-- {p_name}: Vertical Cylinder (Static, with collision and visual) -->
@@ -200,6 +206,7 @@ def launch_setup():
     camera_enabled = _parse_bool(sl.arg('camera'))
     camera_str = 'true' if camera_enabled else 'false'
     sensors_enabled = _parse_bool(sl.arg('sensors'))
+    num_pillars = max(1, int(sl.arg('num_pillars')))
 
     effective_rtf = rtf_arg if rtf_arg >= 0.0 else (1.0 if gui else 0.0)
 
@@ -218,6 +225,7 @@ def launch_setup():
         num_arenas=num_arenas,
         arena_spacing=arena_spacing,
         sensors=sensors_enabled,
+        num_pillars=num_pillars,
     )
 
     # 2. Launch Gazebo Fortress

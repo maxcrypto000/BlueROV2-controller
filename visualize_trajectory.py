@@ -45,13 +45,25 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     else:
         target = np.array([3.5, 1.5, -1.5])
 
-    # Read obstacles from CSV if available (up to 6 pillars)
+    # Read obstacles from CSV (supports arbitrary N pillars via header, plus legacy 6/4/1 formats)
     obstacles = []
-    if data.shape[1] >= 30:
+    with open(csv_path, 'r', encoding='utf-8') as f_hdr:
+        header_cols = [c.strip() for c in f_hdr.readline().split(',')]
+    numbered_obs_indices = [
+        idx for idx, col in enumerate(header_cols)
+        if col.startswith('obs') and col.endswith('_x') and col[3:-2].isdigit()
+    ]
+    if numbered_obs_indices:
+        for c_idx in numbered_obs_indices:
+            if c_idx + 2 < data.shape[1]:
+                oz = float(data[0, c_idx + 2])
+                if oz > -50.0:  # Skip hidden obstacles (z = -100m)
+                    obstacles.append([float(data[0, c_idx]), float(data[0, c_idx + 1]), oz])
+    elif data.shape[1] >= 30:
         for i in range(6):
             c_idx = 12 + i * 3
             oz = float(data[0, c_idx + 2])
-            if oz > -50.0:  # Skip hidden obstacles (z = -100m)
+            if oz > -50.0:
                 obstacles.append([float(data[0, c_idx]), float(data[0, c_idx + 1]), oz])
     elif data.shape[1] >= 24:
         for i in range(4):

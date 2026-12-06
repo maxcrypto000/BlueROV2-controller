@@ -5,6 +5,7 @@ Loads 'best_model.npy' and executes a closed-loop rollout towards target [3.5, 1
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -48,6 +49,39 @@ def resolve_model_architecture(param_count: int):
     return 80, 32, True
 
 
+def load_custom_map(map_path: str) -> Dict[str, Any]:
+    """
+    Loads a custom JSON scenario map with keys:
+      - 'target': [x, y, z]
+      - 'obstacles': [[x, y, z], ...]  (z defaults to -1.5 if only [x, y] is provided)
+      - 'duration' (optional): max rollout duration in seconds
+    """
+    if not os.path.exists(map_path):
+        print(f"[ERRORE] File mappa non trovato: {map_path}")
+        sys.exit(1)
+    with open(map_path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    if 'target' not in data or 'obstacles' not in data:
+        print(f"[ERRORE] La mappa '{map_path}' deve contenere le chiavi 'target' e 'obstacles'.")
+        sys.exit(1)
+
+    target = np.asarray(data['target'], dtype=np.float64).reshape(3)
+    raw_obs = data['obstacles']
+    obs_rows = []
+    for item in raw_obs:
+        if len(item) == 2:
+            obs_rows.append([float(item[0]), float(item[1]), -1.5])
+        elif len(item) >= 3:
+            obs_rows.append([float(item[0]), float(item[1]), float(item[2])])
+    obstacles = np.asarray(obs_rows, dtype=np.float64) if obs_rows else np.empty((0, 3), dtype=np.float64)
+    return {
+        'name': str(data.get('name', os.path.basename(map_path))),
+        'target': target,
+        'obstacles': obstacles,
+        'duration': float(data['duration']) if 'duration' in data else None,
+    }
+
+
 def evaluate(
     model_path: str = "best_model.npy",
     duration: float = 25.0,
@@ -56,6 +90,8 @@ def evaluate(
     obstacle_override: Optional[np.ndarray] = None,
     arena_idx: int = 0,
     hard: bool = False,
+    map_path: Optional[str] = None,
+    max_pillars: int = 6,
 ):
     if not os.path.exists(model_path):
         if os.path.exists("/tmp/es_checkpoint_latest.npy"):
@@ -76,10 +112,15 @@ def evaluate(
         weights = raw
     print(f"        Pesi caricati con successo: {weights.shape[0]:,} parametri\n")
 
+    custom_map = load_custom_map(map_path) if map_path else None
+    if custom_map is not None and custom_map['duration'] is not None and duration == 25.0:
+        duration = custom_map['duration']
+
     rclpy.init()
     arena_cfg = resolve_arena_config(arena_idx)
     input_size, hidden_size, _ = resolve_model_architecture(int(weights.shape[0]))
     teleport_obs = (arena_cfg['namespace'] == 'bluerov2')
+    effective_max_pillars = max(int(max_pillars), len(custom_map['obstacles']) if custom_map is not None else 6)
     print(
         f"[ARENA] Modalità rilevata: namespace='{arena_cfg['namespace']}', "
         f"prefix='{arena_cfg['pillar_prefix']}', origin={arena_cfg['origin']} | "
@@ -92,6 +133,7 @@ def evaluate(
         arena_origin=arena_cfg['origin'],
         pillar_prefix=arena_cfg['pillar_prefix'],
         teleport_gazebo_obstacles=teleport_obs,
+        max_pillars=effective_max_pillars,
     )
 
     if weights.shape[0] != runner.nn.total_params:
@@ -101,8 +143,17 @@ def evaluate(
         rclpy.shutdown()
         sys.exit(1)
 
-    # Determina coordinate del target e dei 4 ostacoli
-    if target_override is not None:
+    # Determina coordinate del target e degli ostacoli
+    if custom_map is not None:
+        target = np.asarray(target_override, dtype=np.float64) if target_override is not None else custom_map['target']
+        obstacles = (
+            np.asarray(obstacle_override, dtype=np.float64).reshape(-1, 3)
+            if obstacle_override is not None
+            else custom_map['obstacles']
+        )
+        target_info = f"Mappa '{custom_map['name']}' [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}]"
+        obs_info = f"{len(obstacles)} Pilastri da mappa '{custom_map['name']}'"
+    elif target_override is not None:
         target = np.asarray(target_override, dtype=np.float64)
         target_info = f"Manuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}]"
         if obstacle_override is not None:
@@ -179,16 +230,18 @@ def evaluate(
             cmds = res['commands']
             target_cols = np.tile(target, (len(traj), 1))
 
-            # Matrice per fino a 6 pilastri (shape: len(traj), 18)
-            padded_obs = np.full((6, 3), -100.0, dtype=np.float64)
-            n_obs = min(len(obstacles), 6)
-            padded_obs[:n_obs] = obstacles[:n_obs]
+            # Matrice pilastri (almeno 6 colonne per retrocompatibilita', espandibile a N pilastri)
+            n_obs_slots = max(6, len(obstacles))
+            padded_obs = np.full((n_obs_slots, 3), -100.0, dtype=np.float64)
+            if len(obstacles) > 0:
+                padded_obs[:len(obstacles)] = obstacles
             obs_cols = np.tile(padded_obs.flatten(), (len(traj), 1))
             legacy_obs = np.tile(padded_obs[0], (len(traj), 1))
 
             combined = np.hstack([traj, cmds, target_cols, obs_cols, legacy_obs])
             csv_path = "eval_trajectory.csv"
-            header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs1_x,obs1_y,obs1_z,obs2_x,obs2_y,obs2_z,obs3_x,obs3_y,obs3_z,obs4_x,obs4_y,obs4_z,obs5_x,obs5_y,obs5_z,obs6_x,obs6_y,obs6_z,obs_x,obs_y,obs_z"
+            obs_hdr = ",".join(f"obs{i}_x,obs{i}_y,obs{i}_z" for i in range(1, n_obs_slots + 1))
+            header = f"time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,{obs_hdr},obs_x,obs_y,obs_z"
             np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
             print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
             print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py")
@@ -209,7 +262,17 @@ def main():
     parser.add_argument("--duration", type=float, default=25.0, help="Durata massima del rollout (secondi)")
     parser.add_argument("--seed", type=int, default=None, help="Seed casuale per la posizione del target")
     parser.add_argument("--target", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Target manuale X Y Z")
-    parser.add_argument("--obstacle", type=float, nargs=3, default=None, metavar=('X', 'Y', 'Z'), help="Ostacolo manuale X Y Z")
+    parser.add_argument(
+        "--obstacle",
+        type=float,
+        nargs=3,
+        action="append",
+        default=None,
+        metavar=('X', 'Y', 'Z'),
+        help="Ostacolo manuale X Y Z (ripetibile piu' volte: --obstacle x1 y1 z1 --obstacle x2 y2 z2)",
+    )
+    parser.add_argument("--map", type=str, default=None, help="File JSON con mappa personalizzata (target, obstacles, duration opzionale)")
+    parser.add_argument("--max-pillars", type=int, default=6, help="Numero massimo di pilastri visivi spawnati in Gazebo (default 6)")
     parser.add_argument("--arena", type=int, default=0, help="0=auto-rileva 1/4 arene, 1..4=forza arena specifica")
     parser.add_argument("--hard", action="store_true", help="Genera scenario difficile (ostacolo bloccante + slalom frontale)")
     args = parser.parse_args()
@@ -222,6 +285,8 @@ def main():
         obstacle_override=args.obstacle,
         arena_idx=args.arena,
         hard=args.hard,
+        map_path=args.map,
+        max_pillars=args.max_pillars,
     )
 
 
