@@ -197,11 +197,14 @@ def compute_fitness_metrics(
     accumulated_progress: Optional[float] = None,
     min_dist: Optional[float] = None,
     proximity_penalty: float = 0.0,
+    total_jerk: float = 0.0,
+    energy_weight: float = 0.005,
+    jerk_weight: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Computes scalar episode fitness and telemetry:
-      F = progress_reward + target_bonus + time_bonus - energy_penalty
-          + collision_penalty - proximity_penalty
+      F = progress_reward + target_bonus + time_bonus - energy_weight * total_energy
+          - jerk_weight * total_jerk + collision_penalty - proximity_penalty
     """
     progress_reward = (
         accumulated_progress if accumulated_progress is not None else 150.0 * (initial_dist - final_dist)
@@ -213,10 +216,17 @@ def compute_fitness_metrics(
     time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if safe_reached else 0.0
     collision_penalty = -500.0 if any_crash else 0.0
     prox_penalty = -abs(float(proximity_penalty))
-    energy_penalty = -0.005 * total_energy
+    energy_penalty = -abs(float(energy_weight)) * float(total_energy)
+    jerk_penalty = -abs(float(jerk_weight)) * float(total_jerk)
 
     total_fitness = float(
-        progress_reward + target_bonus + time_bonus + energy_penalty + collision_penalty + prox_penalty
+        progress_reward
+        + target_bonus
+        + time_bonus
+        + energy_penalty
+        + jerk_penalty
+        + collision_penalty
+        + prox_penalty
     )
 
     return {
@@ -227,6 +237,7 @@ def compute_fitness_metrics(
         'collision_penalty': float(collision_penalty),
         'proximity_penalty': float(prox_penalty),
         'energy_penalty': float(energy_penalty),
+        'jerk_penalty': float(jerk_penalty),
         'initial_dist': float(initial_dist),
         'min_dist': float(min_dist if min_dist is not None else final_dist),
         'final_dist': float(final_dist),
@@ -237,6 +248,7 @@ def compute_fitness_metrics(
         'steps_taken': int(steps_taken),
         'max_steps': int(max_steps),
         'total_energy': float(total_energy),
+        'total_jerk': float(total_jerk),
     }
 
 
@@ -423,6 +435,8 @@ class EpisodeRunner(SensorNode):
         sensor_noise_std: float = 0.0,
         sensor_dropout_prob: float = 0.0,
         rng: Optional[Any] = None,
+        energy_weight: float = 0.005,
+        jerk_weight: float = 0.0,
     ) -> Dict[str, Any]:
         """Runs a 10 Hz closed-loop episode towards target_pos avoiding obstacle_positions."""
         if weights is not None:
@@ -476,6 +490,8 @@ class EpisodeRunner(SensorNode):
         dt = 1.0 / control_freq
         max_steps = int(max_duration * control_freq)
         total_energy = 0.0
+        total_jerk = 0.0
+        prev_cmd: Optional[Tuple[float, float, float, float]] = None
         step = 0
         reached_target = False
         collision_occurred = False
@@ -575,6 +591,14 @@ class EpisodeRunner(SensorNode):
             surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
             self.motion.send_cmd(surge, sway, heave, yaw)
             total_energy += float(surge**2 + sway**2 + heave**2 + yaw**2)
+            if prev_cmd is not None:
+                total_jerk += float(
+                    (surge - prev_cmd[0]) ** 2
+                    + (sway - prev_cmd[1]) ** 2
+                    + (heave - prev_cmd[2]) ** 2
+                    + (yaw - prev_cmd[3]) ** 2
+                )
+            prev_cmd = (surge, sway, heave, yaw)
 
             trajectory.append([
                 step * dt,
@@ -629,6 +653,9 @@ class EpisodeRunner(SensorNode):
             accumulated_progress=accumulated_progress,
             min_dist=min_dist,
             proximity_penalty=accumulated_proximity_penalty,
+            total_jerk=total_jerk,
+            energy_weight=energy_weight,
+            jerk_weight=jerk_weight,
         )
         fitness_dict['trajectory'] = np.array(trajectory)
         fitness_dict['commands'] = np.array(commands)

@@ -11,7 +11,9 @@ Features:
 
 import argparse
 import csv
+from datetime import datetime
 import os
+import shutil
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -261,6 +263,8 @@ def evaluate_validation_set(
     weights: np.ndarray,
     val_scenarios: List[Dict[str, Any]],
     duration: float,
+    energy_weight: float = 0.005,
+    jerk_weight: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Evaluates a single unperturbed policy (`weights`) on the fixed validation set.
@@ -278,6 +282,8 @@ def evaluate_validation_set(
                 weights=weights,
                 scenarios_list=batch,
                 max_duration=duration,
+                energy_weight=energy_weight,
+                jerk_weight=jerk_weight,
             )
             results.extend(batch_res)
     else:
@@ -288,6 +294,8 @@ def evaluate_validation_set(
                 obstacle_positions=scen['obstacles'],
                 max_duration=duration,
                 verbose=False,
+                energy_weight=energy_weight,
+                jerk_weight=jerk_weight,
             )
             results.append(res)
 
@@ -375,6 +383,7 @@ def _print_training_banner(
     print(f"  * Total Epochs:       {config['num_epochs']}")
     print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.5m]")
     print(f"  * Obstacle Layout:    {obstacle_mode_str}")
+    print(f"  * Control Penalties:  energy_weight={config['energy_weight']:.4f} | jerk_weight={config['jerk_weight']:.2f}")
     print(f"  * Telemetry Log:      {config['csv_log_path']}")
     print(f"  * Best Model Path:    {config['best_model_path']}")
     print(f"  * Checkpoint Out:     {config['checkpoint_save_path']}")
@@ -408,6 +417,8 @@ def train_es(
     val_hard_ratio: float = 0.80,
     sensor_noise_std: float = 0.02,
     sensor_dropout_prob: float = 0.03,
+    energy_weight: float = 0.005,
+    jerk_weight: float = 0.0,
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -464,6 +475,8 @@ def train_es(
             'val_seed': val_seed,
             'sensor_noise_std': sensor_noise_std,
             'sensor_dropout_prob': sensor_dropout_prob,
+            'energy_weight': energy_weight,
+            'jerk_weight': jerk_weight,
             'csv_log_path': csv_log_path,
             'best_model_path': best_model_path,
             'checkpoint_save_path': checkpoint_save_path,
@@ -471,6 +484,24 @@ def train_es(
     )
 
     csv_mode = 'a' if (start_epoch > 1 and os.path.exists(csv_log_path)) else 'w'
+    if csv_mode == 'w':
+        backup_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+        for src_path, label, default_ext in (
+            (csv_log_path, 'CSV', '.csv'),
+            (best_model_path, 'modello', '.npy'),
+        ):
+            if (
+                src_path
+                and os.path.exists(src_path)
+                and os.path.getsize(src_path) > 0
+                and not os.path.abspath(src_path).startswith('/tmp/')
+            ):
+                os.makedirs('results', exist_ok=True)
+                stem, ext = os.path.splitext(os.path.basename(src_path))
+                backup_path = os.path.join('results', f'{stem}_backup_{backup_ts}{ext or default_ext}')
+                shutil.copy2(src_path, backup_path)
+                print(f"[BACKUP] Precedente {label} salvato automaticamente in: {backup_path}", flush=True)
+
     csv_file = open(csv_log_path, mode=csv_mode, newline='', encoding='utf-8')
     csv_writer = csv.writer(csv_file)
     if csv_mode == 'w':
@@ -520,12 +551,15 @@ def train_es(
                         sensor_noise_std=sensor_noise_std,
                         sensor_dropout_prob=sensor_dropout_prob,
                         rng=es.rng,
+                        energy_weight=energy_weight,
+                        jerk_weight=jerk_weight,
                     )
                     batch_fits = [r['total_fitness'] for r in batch_res]
                     for k, fit_val in enumerate(batch_fits):
                         fitness_matrix[b_start + k, s_idx] = fit_val
 
                     elapsed = time.time() - epoch_t0
+                    
                     print(
                         f"  [Epoca {epoch:2d}/{num_epochs} | Scen {s_idx+1}/{len(epoch_scenarios)}{scen_tag}] "
                         f"Batch {b_start+1:2d}-{batch_end:2d}/{len(candidates)} | "
@@ -548,6 +582,8 @@ def train_es(
                         sensor_noise_std=sensor_noise_std,
                         sensor_dropout_prob=sensor_dropout_prob,
                         rng=es.rng,
+                        energy_weight=energy_weight,
+                        jerk_weight=jerk_weight,
                     )
                     candidate_fits.append(res['total_fitness'])
 
@@ -575,7 +611,14 @@ def train_es(
         val_stats = None
 
         if val_scenarios:
-            val_stats = evaluate_validation_set(runner, es.theta, val_scenarios, duration)
+            val_stats = evaluate_validation_set(
+                runner,
+                es.theta,
+                val_scenarios,
+                duration,
+                energy_weight=energy_weight,
+                jerk_weight=jerk_weight,
+            )
             val_sr = val_stats['val_success_rate']
             val_fit = val_stats['val_mean_fitness']
             val_crash = val_stats['val_crash_rate']
@@ -684,6 +727,8 @@ def main():
     parser.add_argument("--arena-spacing", type=float, default=50.0, help="Spacing along X between arenas in meters")
     parser.add_argument("--sensor-noise", type=float, default=0.02, help="Gaussian range noise std (m) on synthetic 3D point cloud during training (0 to disable, default 0.02)")
     parser.add_argument("--sensor-dropout", type=float, default=0.03, help="Random ray/point dropout probability during training (0 to disable, default 0.03)")
+    parser.add_argument("--energy-weight", type=float, default=0.005, help="Fitness penalty weight on sum(||u||^2) (default 0.005; try 0.15-0.20 for smoother/efficient thrust)")
+    parser.add_argument("--jerk-weight", type=float, default=0.0, help="Fitness penalty weight on sum(||u_t - u_{t-1}||^2) (default 0.0; try 4.0-5.0 to penalize abrupt command jumps)")
     args = parser.parse_args()
 
     hard_ratio = float(np.clip(args.hard_ratio, 0.0, 1.0)) if args.hard_ratio is not None else (0.75 if args.hard else 0.0)
@@ -726,6 +771,8 @@ def main():
             val_hard_ratio=args.val_hard_ratio,
             sensor_noise_std=max(0.0, float(args.sensor_noise)),
             sensor_dropout_prob=float(np.clip(args.sensor_dropout, 0.0, 0.99)),
+            energy_weight=max(0.0, float(args.energy_weight)),
+            jerk_weight=max(0.0, float(args.jerk_weight)),
         )
     finally:
         if hasattr(runner, 'stop_all'):

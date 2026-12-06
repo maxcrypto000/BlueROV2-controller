@@ -336,6 +336,8 @@ class MultiArenaRunner(Node):
         sensor_noise_std: float = 0.0,
         sensor_dropout_prob: float = 0.0,
         rng: Optional[Any] = None,
+        energy_weight: float = 0.005,
+        jerk_weight: float = 0.0,
     ) -> List[Dict[str, Any]]:
         """Shared 10 Hz synchronized rollout loop used by both run_batch and run_scenarios_batch."""
         danger_zone_radius = 0.95
@@ -361,6 +363,8 @@ class MultiArenaRunner(Node):
                 'accumulated_proximity_penalty': 0.0,
                 'prev_pillar_dists': prev_pillar_dists,
                 'total_energy': 0.0,
+                'total_jerk': 0.0,
+                'prev_cmd': None,
                 'steps_taken': 0,
                 'done': False,
                 'reached_target': False,
@@ -452,6 +456,15 @@ class MultiArenaRunner(Node):
                 surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
                 slot.motion.send_cmd(surge, sway, heave, yaw)
                 st['total_energy'] += float(surge**2 + sway**2 + heave**2 + yaw**2)
+                prev_cmd = st['prev_cmd']
+                if prev_cmd is not None:
+                    st['total_jerk'] += float(
+                        (surge - prev_cmd[0]) ** 2
+                        + (sway - prev_cmd[1]) ** 2
+                        + (heave - prev_cmd[2]) ** 2
+                        + (yaw - prev_cmd[3]) ** 2
+                    )
+                st['prev_cmd'] = (surge, sway, heave, yaw)
                 st['steps_taken'] += 1
 
             if all(st['done'] for st in states):
@@ -482,6 +495,9 @@ class MultiArenaRunner(Node):
                 accumulated_progress=st['accumulated_progress'],
                 min_dist=st['min_dist'],
                 proximity_penalty=st['accumulated_proximity_penalty'],
+                total_jerk=st['total_jerk'],
+                energy_weight=energy_weight,
+                jerk_weight=jerk_weight,
             )
             for st in states
         ]
@@ -499,6 +515,8 @@ class MultiArenaRunner(Node):
         sensor_noise_std: float = 0.0,
         sensor_dropout_prob: float = 0.0,
         rng: Optional[Any] = None,
+        energy_weight: float = 0.005,
+        jerk_weight: float = 0.0,
     ) -> List[Dict[str, Any]]:
         """Evaluates up to num_arenas distinct genomes in parallel on the same scenario."""
         if not weights_list:
@@ -534,6 +552,8 @@ class MultiArenaRunner(Node):
             sensor_noise_std=sensor_noise_std,
             sensor_dropout_prob=sensor_dropout_prob,
             rng=rng,
+            energy_weight=energy_weight,
+            jerk_weight=jerk_weight,
         )
 
     def run_scenarios_batch(
@@ -543,6 +563,8 @@ class MultiArenaRunner(Node):
         max_duration: float = 20.0,
         control_freq: float = 10.0,
         target_threshold: float = 0.55,
+        energy_weight: float = 0.005,
+        jerk_weight: float = 0.0,
     ) -> List[Dict[str, Any]]:
         """Evaluates a single fixed policy across up to num_arenas distinct validation scenarios."""
         if not scenarios_list:
@@ -579,4 +601,6 @@ class MultiArenaRunner(Node):
             sensor_noise_std=0.0,
             sensor_dropout_prob=0.0,
             rng=None,
+            energy_weight=energy_weight,
+            jerk_weight=jerk_weight,
         )
