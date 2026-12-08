@@ -50,7 +50,7 @@ services:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - /home/max/.Xauthority:/root/.Xauthority:ro
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=true sensors:=true obstacle:=true
+    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=false sensors:=true obstacle:=true
 
   # ============================================================================
   # 2. EVOLUTION: Algoritmo Evolution Strategy (Addestramento neurale)

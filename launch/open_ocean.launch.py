@@ -112,7 +112,44 @@ def generate_world_sdf(
     </model>""")
 
         if num_arenas <= 1:
-            pillars_xml.append(f"""
+            if sensors:
+                # Above-water-only buoy (Z in [+1.0, +2.2]m) so Gazebo gpu_ray sonar NEVER hits it
+                pillars_xml.append(f"""
+    <!-- Visual-only Above-Water Target Buoy (invisible to underwater gpu_ray sonar) -->
+    <model name="target_marker">
+      <static>true</static>
+      <pose>{tx:.3f} {ty:.3f} 0.000 0 0 0</pose>
+      <link name="target_link">
+        <visual name="target_buoy_sphere">
+          <pose>0 0 1.2 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.26</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.10 0.95 0.25 1.0</ambient>
+            <diffuse>0.10 0.95 0.25 1.0</diffuse>
+            <emissive>0.05 0.65 0.15 1.0</emissive>
+          </material>
+        </visual>
+        <visual name="target_buoy_mast">
+          <pose>0 0 1.7 0 0 0</pose>
+          <geometry>
+            <cylinder>
+              <radius>0.05</radius>
+              <length>1.0</length>
+            </cylinder>
+          </geometry>
+          <material>
+            <ambient>0.10 0.95 0.25 0.85</ambient>
+            <diffuse>0.10 0.95 0.25 0.85</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>""")
+            else:
+                pillars_xml.append(f"""
     <!-- Visual-only Target Marker (no collision, exact 0.55m arrival zone + surface beacon) -->
     <model name="target_marker">
       <static>true</static>
