@@ -72,7 +72,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 50 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.015 --alpha-decay 1.0 --sigma 0.06 --sigma-decay 1.0 --sensor-noise 0.0 --sensor-dropout 0.0 --energy-weight 0.1 --jerk-weight 1.5
+    command: ros2 run sviluppo2 evolution --epochs 50 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.015 --alpha-decay 1.0 --sigma 0.06 --sigma-decay 1.0 --sensor-noise 0.0 --sensor-dropout 0.0 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d
 
   # ============================================================================
   # 2B. EVOLUTION HARD: Fine-tuning su scenari difficili partendo da best_model.npy
@@ -141,7 +141,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: python3 evaluate_model.py --model best_model.npy --map maps/long_forest_18m.json --max-pillars 20
+    command: python3 evaluate_model.py --model best_model.npy --obstacles-3d --hard --seed 11111 --arena 1
 
   # ============================================================================
   # 3B. BENCHMARK: Valutazione statistica multi-episodio (CSV + PNG + report)

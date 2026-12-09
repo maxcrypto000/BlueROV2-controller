@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from sviluppo2.environment import sample_scenario
+from sviluppo2.point_cloud import point_to_boxes_surface_dist
 
 
 CSV_COLUMNS = [
@@ -108,16 +109,25 @@ def compute_episode_metrics(
     avg_speed_mps = (path_length_m / sim_time_s) if sim_time_s > 1e-6 else 0.0
 
     obstacles = np.asarray(scenario.get('obstacles', []), dtype=np.float64)
-    if obstacles.ndim == 2 and len(obstacles) > 0:
+    boxes = np.asarray(scenario.get('boxes', []), dtype=np.float64)
+    has_pillars = (obstacles.ndim == 2 and len(obstacles) > 0)
+    has_boxes = (boxes.ndim == 2 and len(boxes) > 0)
+    if has_pillars or has_boxes:
         if traj.ndim == 2 and len(traj) >= 1:
-            xy_pts = traj[:, 1:3]
+            pts_3d = traj[:, 1:4]
         else:
-            xy_pts = np.array([[0.0, 0.0]], dtype=np.float64)
-        dists_mat = np.linalg.norm(xy_pts[:, None, :] - obstacles[None, :, :2], axis=2)
-        nearest_dists = np.min(dists_mat, axis=1)
-        min_obs_center_dist_m = float(np.min(nearest_dists))
-        min_obs_clearance_m = min_obs_center_dist_m - float(pillar_radius)
-        danger_zone_pct = 100.0 * float(np.mean(nearest_dists < float(danger_zone_radius)))
+            pts_3d = np.array([[0.0, 0.0, -1.0]], dtype=np.float64)
+        surf_per_step = np.full(len(pts_3d), np.inf, dtype=np.float64)
+        if has_pillars:
+            p_mat = np.linalg.norm(pts_3d[:, None, :2] - obstacles[None, :, :2], axis=2) - float(pillar_radius)
+            surf_per_step = np.minimum(surf_per_step, np.min(p_mat, axis=1))
+        if has_boxes:
+            b_min = np.array([float(np.min(point_to_boxes_surface_dist(p, boxes))) for p in pts_3d], dtype=np.float64)
+            surf_per_step = np.minimum(surf_per_step, b_min)
+        min_obs_clearance_m = float(np.min(surf_per_step))
+        min_obs_center_dist_m = min_obs_clearance_m + float(pillar_radius)
+        danger_surf = float(danger_zone_radius) - float(pillar_radius)
+        danger_zone_pct = 100.0 * float(np.mean(surf_per_step < danger_surf))
     else:
         min_obs_center_dist_m = float('nan')
         min_obs_clearance_m = float('nan')
@@ -498,6 +508,7 @@ def run_benchmark(
     csv_path: str = 'benchmark_results.csv',
     plot_path: Optional[str] = 'benchmark_summary.png',
     verbose: bool = False,
+    obstacles_3d: bool = False,
 ):
     """Runs N deterministic episodes using a single EpisodeRunner and outputs report, CSV, and PNG."""
     weights, weight_info = load_model_weights(model_path)
@@ -550,13 +561,16 @@ def run_benchmark(
 
     try:
         for idx, (seed, scen_mode) in enumerate(tasks, 1):
-            scen = sample_scenario(seed=seed, hard=(scen_mode == 'hard'))
+            scen = sample_scenario(seed=seed, hard=(scen_mode == 'hard'), enable_3d_obstacles=obstacles_3d)
             res = runner.run_episode(
                 weights=weights,
                 target_pos=scen['target'],
                 obstacle_positions=scen['obstacles'],
                 max_duration=duration,
                 verbose=verbose,
+                box_obstacles=scen.get('boxes', None),
+                box_types=scen.get('box_types', None),
+                floor_z=scen.get('floor_z', None),
             )
             row = compute_episode_metrics(res=res, scenario=scen, seed=seed, mode=scen_mode)
             rows.append(row)
@@ -610,6 +624,7 @@ def main():
     parser.add_argument("--plot", type=str, default="benchmark_summary.png", help="Percorso PNG grafico di output")
     parser.add_argument("--no-plot", action="store_true", help="Disattiva generazione del grafico PNG")
     parser.add_argument("--verbose", action="store_true", help="Log dettagliato per singolo step")
+    parser.add_argument("--obstacles-3d", action="store_true", help="Valuta su scenari 3D unificati (pilastri + box 3D + fondale -3.5m)")
     args = parser.parse_args()
 
     effective_mode = "hard" if args.hard else args.mode
@@ -625,6 +640,7 @@ def main():
         csv_path=args.csv,
         plot_path=effective_plot,
         verbose=args.verbose,
+        obstacles_3d=args.obstacles_3d,
     )
 
 

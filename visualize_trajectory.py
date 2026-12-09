@@ -11,11 +11,36 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import sys
 import numpy as np
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+
+def _draw_oriented_box(ax3d, box, color='darkorange', alpha=0.45):
+    """Draws a 3D oriented box [cx, cy, cz, sx, sy, sz, yaw] on a Matplotlib 3D axes."""
+    cx, cy, cz, sx, sy, sz, yaw = [float(v) for v in box]
+    hx, hy, hz = 0.5 * sx, 0.5 * sy, 0.5 * sz
+    corners_local = np.array([
+        [-hx, -hy, -hz], [hx, -hy, -hz], [hx, hy, -hz], [-hx, hy, -hz],
+        [-hx, -hy,  hz], [hx, -hy,  hz], [hx, hy,  hz], [-hx, hy,  hz],
+    ], dtype=np.float64)
+    c, s = np.cos(yaw), np.sin(yaw)
+    R = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    pts = corners_local @ R.T + np.array([cx, cy, cz])
+    faces = [
+        [pts[0], pts[1], pts[2], pts[3]],
+        [pts[4], pts[5], pts[6], pts[7]],
+        [pts[0], pts[1], pts[5], pts[4]],
+        [pts[2], pts[3], pts[7], pts[6]],
+        [pts[1], pts[2], pts[6], pts[5]],
+        [pts[0], pts[3], pts[7], pts[4]],
+    ]
+    poly = Poly3DCollection(faces, facecolors=color, edgecolors='black', linewidths=0.7, alpha=alpha)
+    ax3d.add_collection3d(poly)
 
 
 def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eval_trajectory.png", show: bool = True):
@@ -78,6 +103,21 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     else:
         obstacles.append([1.8, 0.7, -2.0])
 
+    # Load optional 3D boxes & seafloor sidecar written by evaluate_model.py
+    boxes_3d = []
+    box_types = []
+    floor_z = None
+    scene_3d_path = os.path.join(os.path.dirname(os.path.abspath(csv_path)), "eval_scene_3d.json")
+    if os.path.exists(scene_3d_path):
+        try:
+            with open(scene_3d_path, 'r', encoding='utf-8') as f3d:
+                s3d = json.load(f3d)
+                boxes_3d = s3d.get('boxes', [])
+                box_types = s3d.get('box_types', [])
+                floor_z = s3d.get('floor_z', None)
+        except Exception:
+            pass
+
     start = np.array([0.0, 0.0, -1.0])
     threshold = 0.55
 
@@ -131,12 +171,27 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
         # Line at water surface level
         ax3d.plot(ox + obs_r * np.cos(theta_cyl), oy + obs_r * np.sin(theta_cyl), 0.0, color='darkred', linestyle='--', linewidth=0.8)
 
-    # Water Surface Reference (Z = 0)
+    # 3D Oriented Box Obstacles (Bars / Overhangs / Sills / Walls)
+    box_color_map = {
+        'bar': ('darkorange', 0.55),
+        'overhang': ('mediumorchid', 0.45),
+        'sill': ('goldenrod', 0.50),
+        'wall': ('teal', 0.25),
+    }
+    for idx_b, b in enumerate(boxes_3d):
+        btype = box_types[idx_b] if idx_b < len(box_types) else 'bar'
+        bcol, balpha = box_color_map.get(btype, ('darkorange', 0.45))
+        _draw_oriented_box(ax3d, b, color=bcol, alpha=balpha)
+
+    # Water Surface Reference (Z = 0) & Optional Seafloor Plane
     x_range = np.linspace(min(min(x_pts), start[0], target[0]) - 0.5, max(max(x_pts), start[0], target[0]) + 0.5, 5)
     y_range = np.linspace(min(min(y_pts), start[1], target[1]) - 0.5, max(max(y_pts), start[1], target[1]) + 0.5, 5)
     Xw, Yw = np.meshgrid(x_range, y_range)
     Zw = np.zeros_like(Xw)
     ax3d.plot_surface(Xw, Yw, Zw, alpha=0.10, color='deepskyblue')
+    if floor_z is not None:
+        Zf = np.full_like(Xw, float(floor_z))
+        ax3d.plot_surface(Xw, Yw, Zf, alpha=0.12, color='saddlebrown')
 
     ax3d.set_xlabel('X [m] (Nord)', fontsize=10)
     ax3d.set_ylabel('Y [m] (Est)', fontsize=10)
@@ -162,6 +217,8 @@ def plot_trajectory(csv_path: str = "eval_trajectory.csv", save_path: str = "eva
     ax_depth.plot(time_pts, z_pts, color='navy', linewidth=2, label='Profondità Z Robot')
     ax_depth.axhline(target[2], color='red', linestyle='--', linewidth=1.5, label=f'Target Z ({target[2]:.1f}m)')
     ax_depth.axhline(0.0, color='deepskyblue', linestyle='-', linewidth=1.0, label='Superficie (Z=0)')
+    if floor_z is not None:
+        ax_depth.axhline(float(floor_z), color='saddlebrown', linestyle='-', linewidth=1.2, label=f'Fondale (Z={floor_z:.1f}m)')
     ax_depth.set_ylabel('Z [m]', fontsize=10)
     ax_depth.set_title('Profondità Robot vs Tempo', fontsize=11)
     ax_depth.legend(loc='lower right', fontsize=8)

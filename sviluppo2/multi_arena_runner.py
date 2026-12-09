@@ -18,6 +18,7 @@ from sviluppo2.environment import get_arena_configs
 from sviluppo2.episode_runner import (
     SetEntityPose,
     compute_fitness_metrics,
+    compute_obstacle_surface_dists,
     teleport_models_vector,
     teleport_via_ros_service,
 )
@@ -83,6 +84,8 @@ class ArenaSlot:
         noise_std: float = 0.0,
         dropout_prob: float = 0.0,
         rng: Optional[Any] = None,
+        boxes_local: Optional[np.ndarray] = None,
+        floor_z: Optional[float] = None,
     ) -> np.ndarray:
         """Builds the 80-dim observation: 72 spherical grid features + 8 nav features."""
         grid_72, _ = compute_synthetic_spherical_obs(
@@ -93,6 +96,8 @@ class ArenaSlot:
             noise_std=noise_std,
             dropout_prob=dropout_prob,
             rng=rng,
+            boxes_local=boxes_local if (boxes_local is not None and len(boxes_local) > 0) else None,
+            floor_z=floor_z,
         )
         nav_obs = build_nav_observation(
             pos_local=self.pos_local,
@@ -338,22 +343,29 @@ class MultiArenaRunner(Node):
         rng: Optional[Any] = None,
         energy_weight: float = 0.005,
         jerk_weight: float = 0.0,
+        boxes_list: Optional[List[Optional[np.ndarray]]] = None,
+        floor_z_list: Optional[List[Optional[float]]] = None,
     ) -> List[Dict[str, Any]]:
         """Shared 10 Hz synchronized rollout loop used by both run_batch and run_scenarios_batch."""
-        danger_zone_radius = 0.95
-        hard_collision_radius = 0.54
+        danger_zone_surf = 0.65
+        hard_collision_surf = 0.24
         surface_warning_z = -0.25
         surface_breach_z = -0.05
+
+        if boxes_list is None:
+            boxes_list = [None] * len(active_slots)
+        if floor_z_list is None:
+            floor_z_list = [None] * len(active_slots)
 
         dt = 1.0 / control_freq
         max_steps = int(max_duration * control_freq)
 
         states: List[Dict[str, Any]] = []
-        for slot, tgt, obs_arr in zip(active_slots, targets, obstacles_list):
+        for slot, tgt, obs_arr, box_arr, fz in zip(active_slots, targets, obstacles_list, boxes_list, floor_z_list):
             if np.linalg.norm(slot.pos_local[:2]) > 0.8:
                 slot.pos_local = np.array([0.0, 0.0, -1.0], dtype=np.float64)
             init_dist = float(np.linalg.norm(tgt - slot.pos_local))
-            prev_pillar_dists = np.linalg.norm(slot.pos_local[:2] - obs_arr[:, :2], axis=1)
+            prev_surf_dists = compute_obstacle_surface_dists(slot.pos_local, obs_arr, box_arr)
             states.append({
                 'initial_dist': init_dist,
                 'prev_dist': init_dist,
@@ -361,7 +373,8 @@ class MultiArenaRunner(Node):
                 'final_dist': init_dist,
                 'accumulated_progress': 0.0,
                 'accumulated_proximity_penalty': 0.0,
-                'prev_pillar_dists': prev_pillar_dists,
+                'prev_surf_dists': prev_surf_dists,
+                'floor_z': float(fz) if fz is not None else None,
                 'total_energy': 0.0,
                 'total_jerk': 0.0,
                 'prev_cmd': None,
@@ -388,7 +401,7 @@ class MultiArenaRunner(Node):
             for _ in range(16):
                 rclpy.spin_once(self, timeout_sec=0.0)
 
-            for slot, st, tgt, obs_arr in zip(active_slots, states, targets, obstacles_list):
+            for slot, st, tgt, obs_arr, box_arr in zip(active_slots, states, targets, obstacles_list, boxes_list):
                 if st['done']:
                     continue
 
@@ -406,23 +419,28 @@ class MultiArenaRunner(Node):
                     slot.motion.stop()
                     continue
 
-                # 2. Nearest-obstacle repulsive field
-                pillar_dists = np.linalg.norm(slot.pos_local[:2] - obs_arr[:, :2], axis=1)
-                nearest_idx = int(np.argmin(pillar_dists))
-                pillar_dist = float(pillar_dists[nearest_idx])
+                # 2. Nearest-obstacle repulsive field (pillars & 3D boxes)
+                surf_dists = compute_obstacle_surface_dists(slot.pos_local, obs_arr, box_arr)
+                if surf_dists.size > 0:
+                    nearest_idx = int(np.argmin(surf_dists))
+                    nearest_surf = float(surf_dists[nearest_idx])
+                else:
+                    nearest_idx = -1
+                    nearest_surf = float('inf')
 
-                if pillar_dist < danger_zone_radius and curr_dist > 0.60:
+                if nearest_surf < danger_zone_surf and curr_dist > 0.60:
                     penetration = min(
                         1.0,
-                        max(0.0, (danger_zone_radius - pillar_dist) / (danger_zone_radius - hard_collision_radius)),
+                        max(0.0, (danger_zone_surf - nearest_surf) / (danger_zone_surf - hard_collision_surf)),
                     )
                     st['accumulated_proximity_penalty'] += 10.0 * (penetration ** 2)
-                    step_obs_closing = st['prev_pillar_dists'][nearest_idx] - pillar_dist
-                    if step_obs_closing > 0.0:
-                        st['accumulated_proximity_penalty'] += 50.0 * step_obs_closing
-                st['prev_pillar_dists'] = pillar_dists.copy()
+                    if st['prev_surf_dists'].size == surf_dists.size and nearest_idx >= 0:
+                        step_obs_closing = float(st['prev_surf_dists'][nearest_idx] - nearest_surf)
+                        if step_obs_closing > 0.0:
+                            st['accumulated_proximity_penalty'] += 50.0 * step_obs_closing
+                st['prev_surf_dists'] = surf_dists.copy()
 
-                # 3. Soft surface penalty & hard surface breach
+                # 3. Soft surface/seafloor penalties & hard boundary breaches
                 if slot.pos_local[2] > surface_warning_z and curr_dist > 0.60:
                     surface_penetration = min(
                         1.0,
@@ -437,8 +455,21 @@ class MultiArenaRunner(Node):
                     slot.motion.stop()
                     continue
 
-                # 4. Geometric hull-pillar collision
-                if pillar_dist < hard_collision_radius:
+                fz = st['floor_z']
+                if fz is not None:
+                    f_warn = fz + 0.25
+                    f_breach = fz + 0.05
+                    if slot.pos_local[2] < f_warn and curr_dist > 0.60:
+                        f_pen = min(1.0, max(0.0, (f_warn - slot.pos_local[2]) / (f_warn - f_breach)))
+                        st['accumulated_proximity_penalty'] += 15.0 * (f_pen ** 2)
+                    if slot.pos_local[2] <= f_breach:
+                        st['collision_occurred'] = True
+                        st['done'] = True
+                        slot.motion.stop()
+                        continue
+
+                # 4. Geometric hull-obstacle collision (pillars & 3D boxes)
+                if nearest_surf < hard_collision_surf:
                     st['collision_occurred'] = True
                     st['done'] = True
                     slot.motion.stop()
@@ -451,6 +482,8 @@ class MultiArenaRunner(Node):
                     noise_std=sensor_noise_std,
                     dropout_prob=sensor_dropout_prob,
                     rng=rng,
+                    boxes_local=box_arr,
+                    floor_z=fz,
                 )
                 actions = slot.nn.forward(obs)
                 surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
@@ -517,6 +550,8 @@ class MultiArenaRunner(Node):
         rng: Optional[Any] = None,
         energy_weight: float = 0.005,
         jerk_weight: float = 0.0,
+        box_obstacles: Optional[np.ndarray] = None,
+        floor_z: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """Evaluates up to num_arenas distinct genomes in parallel on the same scenario."""
         if not weights_list:
@@ -526,7 +561,15 @@ class MultiArenaRunner(Node):
 
         self.target_local = np.asarray(target_pos, dtype=np.float64)
         obs_arr = np.asarray(obstacle_positions, dtype=np.float64)
-        self.obstacles_local = obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64)
+        if obs_arr.size == 0:
+            self.obstacles_local = np.empty((0, 3), dtype=np.float64)
+        else:
+            self.obstacles_local = obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64)
+        boxes_arr = (
+            np.asarray(box_obstacles, dtype=np.float64).reshape(-1, 7)
+            if (box_obstacles is not None and np.asarray(box_obstacles).size > 0)
+            else None
+        )
 
         if teleport_pillars:
             self.setup_scenario_all_arenas(self.target_local, self.obstacles_local)
@@ -554,6 +597,8 @@ class MultiArenaRunner(Node):
             rng=rng,
             energy_weight=energy_weight,
             jerk_weight=jerk_weight,
+            boxes_list=[boxes_arr] * len(active_slots),
+            floor_z_list=[floor_z] * len(active_slots),
         )
 
     def run_scenarios_batch(
@@ -580,10 +625,21 @@ class MultiArenaRunner(Node):
 
         targets: List[np.ndarray] = []
         obstacles_list: List[np.ndarray] = []
+        boxes_list: List[Optional[np.ndarray]] = []
+        floor_z_list: List[Optional[float]] = []
         for scen in scenarios_list:
             targets.append(np.asarray(scen['target'], dtype=np.float64))
             obs_arr = np.asarray(scen['obstacles'], dtype=np.float64)
-            obstacles_list.append(obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64))
+            if obs_arr.size == 0:
+                obstacles_list.append(np.empty((0, 3), dtype=np.float64))
+            else:
+                obstacles_list.append(obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64))
+            b_raw = scen.get('boxes', None)
+            if b_raw is not None and np.asarray(b_raw).size > 0:
+                boxes_list.append(np.asarray(b_raw, dtype=np.float64).reshape(-1, 7))
+            else:
+                boxes_list.append(None)
+            floor_z_list.append(scen.get('floor_z', None))
 
         self._wait_for_wrench_subscribers(active_slots)
         self.setup_scenarios_per_arena(scenarios_list)
@@ -603,4 +659,6 @@ class MultiArenaRunner(Node):
             rng=None,
             energy_weight=energy_weight,
             jerk_weight=jerk_weight,
+            boxes_list=boxes_list,
+            floor_z_list=floor_z_list,
         )

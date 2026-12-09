@@ -78,6 +78,9 @@ def load_custom_map(map_path: str) -> Dict[str, Any]:
         'name': str(data.get('name', os.path.basename(map_path))),
         'target': target,
         'obstacles': obstacles,
+        'boxes': np.asarray(data['boxes'], dtype=np.float64).reshape(-1, 7) if data.get('boxes') else np.empty((0, 7), dtype=np.float64),
+        'box_types': list(data.get('box_types', [])),
+        'floor_z': float(data['floor_z']) if data.get('floor_z') is not None else None,
         'duration': float(data['duration']) if 'duration' in data else None,
     }
 
@@ -92,6 +95,7 @@ def evaluate(
     hard: bool = False,
     map_path: Optional[str] = None,
     max_pillars: int = 6,
+    obstacles_3d: bool = False,
 ):
     if not os.path.exists(model_path):
         if os.path.exists("/tmp/es_checkpoint_latest.npy"):
@@ -144,6 +148,9 @@ def evaluate(
         sys.exit(1)
 
     # Determina coordinate del target e degli ostacoli
+    boxes = np.empty((0, 7), dtype=np.float64)
+    box_types = []
+    floor_z = None
     if custom_map is not None:
         target = np.asarray(target_override, dtype=np.float64) if target_override is not None else custom_map['target']
         obstacles = (
@@ -151,8 +158,11 @@ def evaluate(
             if obstacle_override is not None
             else custom_map['obstacles']
         )
+        boxes = custom_map.get('boxes', np.empty((0, 7), dtype=np.float64))
+        box_types = custom_map.get('box_types', [])
+        floor_z = custom_map.get('floor_z', None)
         target_info = f"Mappa '{custom_map['name']}' [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}]"
-        obs_info = f"{len(obstacles)} Pilastri da mappa '{custom_map['name']}'"
+        obs_info = f"{len(obstacles)} Pilastri + {len(boxes)} Box 3D da mappa '{custom_map['name']}'"
     elif target_override is not None:
         target = np.asarray(target_override, dtype=np.float64)
         target_info = f"Manuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}]"
@@ -170,8 +180,11 @@ def evaluate(
             obs_info = "Default 4 Pilastri"
     else:
         actual_seed = seed if seed is not None else int(np.random.randint(1, 100000))
-        scen = sample_scenario(seed=actual_seed, hard=hard)
+        scen = sample_scenario(seed=actual_seed, hard=hard, enable_3d_obstacles=obstacles_3d)
         target = scen['target']
+        boxes = scen.get('boxes', np.empty((0, 7), dtype=np.float64))
+        box_types = scen.get('box_types', [])
+        floor_z = scen.get('floor_z', None)
         target_info = f"Casuale [{target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f}] (Seed: {actual_seed})"
         if obstacle_override is not None:
             obs_in = np.asarray(obstacle_override, dtype=np.float64)
@@ -180,8 +193,11 @@ def evaluate(
         else:
             obstacles = scen['obstacles']
             obs_lines = [f"#{i+1}: [{o[0]:.2f}, {o[1]:.2f}, {o[2]:.2f}]" for i, o in enumerate(obstacles)]
-            mode_tag = "[HARD Bloccante+Slalom]" if scen.get('hard', False) else "a 360°"
-            obs_info = f"{len(obstacles)} Pilastri {mode_tag}: " + ", ".join(obs_lines)
+            mode_tag = "[HARD 3D]" if (scen.get('hard', False) and obstacles_3d) else (
+                "[STD 3D]" if obstacles_3d else ("[HARD Bloccante+Slalom]" if scen.get('hard', False) else "a 360°")
+            )
+            box_summary = f" + {len(boxes)} Box3D ({', '.join(box_types)})" if len(boxes) > 0 else ""
+            obs_info = f"{len(obstacles)} Pilastri{box_summary} {mode_tag}: " + ", ".join(obs_lines)
 
     start_pos = np.array([0.0, 0.0, -1.0])
     initial_dist = float(np.linalg.norm(target - start_pos))
@@ -201,6 +217,9 @@ def evaluate(
             obstacle_positions=obstacles,
             max_duration=duration,
             verbose=True,
+            box_obstacles=boxes,
+            box_types=box_types,
+            floor_z=floor_z,
         )
 
         print("\n" + "=" * 65)
@@ -243,6 +262,17 @@ def evaluate(
             obs_hdr = ",".join(f"obs{i}_x,obs{i}_y,obs{i}_z" for i in range(1, n_obs_slots + 1))
             header = f"time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,{obs_hdr},obs_x,obs_y,obs_z"
             np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
+            # Save optional 3D box & seafloor metadata for visualize_trajectory.py
+            scene_3d_path = "eval_scene_3d.json"
+            if len(boxes) > 0 or floor_z is not None:
+                with open(scene_3d_path, 'w', encoding='utf-8') as f3d:
+                    json.dump(
+                        {'boxes': boxes.tolist(), 'box_types': box_types, 'floor_z': floor_z},
+                        f3d,
+                        indent=2,
+                    )
+            elif os.path.exists(scene_3d_path):
+                os.remove(scene_3d_path)
             print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
             print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py")
             if os.path.exists("make_html.py"):
@@ -275,6 +305,7 @@ def main():
     parser.add_argument("--max-pillars", type=int, default=6, help="Numero massimo di pilastri visivi spawnati in Gazebo (default 6)")
     parser.add_argument("--arena", type=int, default=0, help="0=auto-rileva 1/4 arene, 1..4=forza arena specifica")
     parser.add_argument("--hard", action="store_true", help="Genera scenario difficile (ostacolo bloccante + slalom frontale)")
+    parser.add_argument("--obstacles-3d", action="store_true", help="Abilita ostacoli 3D unificati (pilastri + barre/overhang/sill + fondale -3.5m)")
     args = parser.parse_args()
 
     evaluate(
@@ -287,6 +318,7 @@ def main():
         hard=args.hard,
         map_path=args.map,
         max_pillars=args.max_pillars,
+        obstacles_3d=args.obstacles_3d,
     )
 
 

@@ -296,6 +296,9 @@ def evaluate_validation_set(
                 verbose=False,
                 energy_weight=energy_weight,
                 jerk_weight=jerk_weight,
+                box_obstacles=scen.get('boxes', None),
+                box_types=scen.get('box_types', None),
+                floor_z=scen.get('floor_z', None),
             )
             results.append(res)
 
@@ -355,7 +358,10 @@ def _print_training_banner(
     else:
         val_info_str = "DISABLED (legacy training-best selection)"
 
-    if hard_ratio >= 1.0:
+    if config.get('enable_3d_obstacles', False):
+        hard_pct = int(round(hard_ratio * 100))
+        obstacle_mode_str = f"UNIFIED 3D (Pillars + Bars/Overhangs/Sills + Seafloor -3.5m | {hard_pct}% Hard)"
+    elif hard_ratio >= 1.0:
         obstacle_mode_str = "HARD (100% Blocker + Slalom, 5-6 Pillars)"
     elif hard_ratio > 0.0:
         hard_pct = int(round(hard_ratio * 100))
@@ -419,6 +425,7 @@ def train_es(
     sensor_dropout_prob: float = 0.03,
     energy_weight: float = 0.005,
     jerk_weight: float = 0.0,
+    enable_3d_obstacles: bool = False,
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -458,6 +465,7 @@ def train_es(
             num_episodes=val_episodes,
             start_seed=val_seed,
             hard_ratio=val_hard_ratio,
+            enable_3d_obstacles=enable_3d_obstacles,
         )
         if val_episodes > 0
         else []
@@ -472,6 +480,7 @@ def train_es(
             'duration': duration,
             'mc_samples': mc_samples,
             'hard_ratio': hard_ratio,
+            'enable_3d_obstacles': enable_3d_obstacles,
             'val_seed': val_seed,
             'sensor_noise_std': sensor_noise_std,
             'sensor_dropout_prob': sensor_dropout_prob,
@@ -522,6 +531,7 @@ def train_es(
             num_samples=mc_samples,
             base_seed=base_seed,
             hard_ratio=hard_ratio,
+            enable_3d_obstacles=enable_3d_obstacles,
         )
 
         # Sample population
@@ -553,6 +563,8 @@ def train_es(
                         rng=es.rng,
                         energy_weight=energy_weight,
                         jerk_weight=jerk_weight,
+                        box_obstacles=scen.get('boxes', None),
+                        floor_z=scen.get('floor_z', None),
                     )
                     batch_fits = [r['total_fitness'] for r in batch_res]
                     for k, fit_val in enumerate(batch_fits):
@@ -584,6 +596,9 @@ def train_es(
                         rng=es.rng,
                         energy_weight=energy_weight,
                         jerk_weight=jerk_weight,
+                        box_obstacles=scen.get('boxes', None),
+                        box_types=scen.get('box_types', None),
+                        floor_z=scen.get('floor_z', None),
                     )
                     candidate_fits.append(res['total_fitness'])
 
@@ -729,6 +744,7 @@ def main():
     parser.add_argument("--sensor-dropout", type=float, default=0.03, help="Random ray/point dropout probability during training (0 to disable, default 0.03)")
     parser.add_argument("--energy-weight", type=float, default=0.005, help="Fitness penalty weight on sum(||u||^2) (default 0.005; try 0.15-0.20 for smoother/efficient thrust)")
     parser.add_argument("--jerk-weight", type=float, default=0.0, help="Fitness penalty weight on sum(||u_t - u_{t-1}||^2) (default 0.0; try 4.0-5.0 to penalize abrupt command jumps)")
+    parser.add_argument("--obstacles-3d", action="store_true", help="Enable unified 3D obstacles (vertical pillars + horizontal bars/overhangs/sills + seafloor at Z=-3.5m)")
     args = parser.parse_args()
 
     hard_ratio = float(np.clip(args.hard_ratio, 0.0, 1.0)) if args.hard_ratio is not None else (0.75 if args.hard else 0.0)
@@ -773,6 +789,7 @@ def main():
             sensor_dropout_prob=float(np.clip(args.sensor_dropout, 0.0, 0.99)),
             energy_weight=max(0.0, float(args.energy_weight)),
             jerk_weight=max(0.0, float(args.jerk_weight)),
+            enable_3d_obstacles=bool(args.obstacles_3d),
         )
     finally:
         if hasattr(runner, 'stop_all'):

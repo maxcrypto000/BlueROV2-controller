@@ -17,8 +17,56 @@ Environment and Target Sampling Utilities for BlueROV2 Monte Carlo Training.
 - Common Random Numbers (CRN) deterministic generation per epoch
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
+from sviluppo2.point_cloud import DEFAULT_FLOOR_Z, point_to_boxes_surface_dist
+
+
+# 3D Oriented Box (OBB) obstacle archetypes: (sx_thickness, sy_width, sz_height, center_z)
+# All provide >= 1.40 m vertical navigable clearance within water column Z in [-3.50, -0.05] m.
+BOX_ARCHETYPES: Dict[str, Tuple[float, float, float, float]] = {
+    'bar':      (0.45, 3.20, 0.55, -1.55),  # Suspended horizontal bar: open above & below
+    'overhang': (0.45, 3.40, 2.20, -0.50),  # Upper wall Z in [-1.60, +0.60]: forces diving under
+    'sill':     (0.45, 3.40, 1.95, -2.825), # Lower wall Z in [-3.80, -1.85]: forces climbing over
+}
+BOX_ARCHETYPE_NAMES: Tuple[str, ...] = ('bar', 'overhang', 'sill')
+
+
+def _point_xy_to_box_surface_dist(pt_xy: np.ndarray, box: np.ndarray) -> float:
+    """Computes horizontal XY distance from a 2D point to an OBB's footprint."""
+    dx = float(pt_xy[0]) - float(box[0])
+    dy = float(pt_xy[1]) - float(box[1])
+    c = float(np.cos(box[6]))
+    s = float(np.sin(box[6]))
+    lx = c * dx + s * dy
+    ly = -s * dx + c * dy
+    qx = max(abs(lx) - 0.5 * float(box[3]), 0.0)
+    qy = max(abs(ly) - 0.5 * float(box[4]), 0.0)
+    return float(np.hypot(qx, qy))
+
+
+def _is_valid_box(
+    cand: np.ndarray,
+    start_pos: np.ndarray,
+    target: np.ndarray,
+    existing_boxes: List[np.ndarray],
+    min_clearance_start: float = 0.95,
+    min_clearance_target: float = 0.90,
+    min_box_center_dist: float = 2.20,
+) -> bool:
+    """Checks 3D and XY footprint clearances of a candidate OBB against start, target, and other boxes."""
+    if _point_xy_to_box_surface_dist(start_pos[:2], cand) < min_clearance_start:
+        return False
+    if _point_xy_to_box_surface_dist(target[:2], cand) < min_clearance_target:
+        return False
+    if float(point_to_boxes_surface_dist(start_pos, cand)[0]) < min_clearance_start:
+        return False
+    if float(point_to_boxes_surface_dist(target, cand)[0]) < min_clearance_target:
+        return False
+    for b in existing_boxes:
+        if np.linalg.norm(cand[:2] - b[:2]) < min_box_center_dist:
+            return False
+    return True
 
 
 def get_arena_configs(num_arenas: int = 1, spacing: float = 50.0) -> List[Dict[str, Any]]:
@@ -54,14 +102,19 @@ def _is_valid_pillar(
     min_clearance_start: float,
     min_clearance_target: float,
     min_inter_obstacle_dist: float,
+    boxes: Optional[List[np.ndarray]] = None,
+    min_pillar_box_clearance: float = 1.50,
 ) -> bool:
-    """Checks Euclidean XY clearances from start, target, and existing pillars."""
+    """Checks Euclidean XY clearances from start, target, existing pillars, and optional 3D boxes."""
     if np.linalg.norm(cand[:2] - start_pos[:2]) < min_clearance_start:
         return False
     if np.linalg.norm(cand[:2] - target[:2]) < min_clearance_target:
         return False
     if any(np.linalg.norm(cand[:2] - p[:2]) < min_inter_obstacle_dist for p in pillars):
         return False
+    if boxes:
+        if any(_point_xy_to_box_surface_dist(cand[:2], b) < min_pillar_box_clearance for b in boxes):
+            return False
     return True
 
 
@@ -78,6 +131,7 @@ def _sample_angle_cone_pillar(
     min_clearance_target: float,
     min_inter_obstacle_dist: float,
     attempts: int,
+    boxes: Optional[List[np.ndarray]] = None,
 ) -> Optional[np.ndarray]:
     """Rejection-samples one valid pillar within [center_angle - half_cone, center_angle + half_cone]."""
     for _ in range(attempts):
@@ -89,9 +143,28 @@ def _sample_angle_cone_pillar(
         if _is_valid_pillar(
             cand, start_pos, target, pillars,
             min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+            boxes=boxes,
         ):
             return cand
     return None
+
+
+def _make_box_from_archetype(
+    archetype: str,
+    cx: float,
+    cy: float,
+    yaw: float,
+    rng: np.random.RandomState,
+) -> np.ndarray:
+    """Builds a 7-dim OBB [cx, cy, cz, sx, sy, sz, yaw] from a named 3D archetype."""
+    sx, sy, sz, cz = BOX_ARCHETYPES[archetype]
+    if archetype == 'bar':
+        # Slight vertical randomization for suspended bars while preserving >= 1.0m gaps above & below
+        cz = float(cz + rng.uniform(-0.15, 0.15))
+    return np.array(
+        [round(cx, 3), round(cy, 3), round(cz, 3), sx, sy, sz, round(float(yaw), 4)],
+        dtype=np.float64,
+    )
 
 
 def sample_scenario(
@@ -108,27 +181,134 @@ def sample_scenario(
     min_clearance_start: float = 1.10,
     min_clearance_target: float = 1.00,
     hard: bool = False,
+    enable_3d_obstacles: bool = False,
 ) -> Dict[str, Any]:
     """
-    Samples an environment scenario with 1 Target and N random obstacles.
-    When hard=True, places 5-6 obstacles with 1 direct blocker on the start->target line,
-    1-2 frontal cone pillars (+/-35 deg, fallback +/-55 deg) for slaloms, and remaining
-    pillars via uniform 360-degree rejection sampling without invalid overlaps.
+    Samples an environment scenario with 1 Target, vertical pillars, and optional 3D OBBs.
+
+    When enable_3d_obstacles=False (default): preserves exact legacy pillar-only scenarios.
+    When enable_3d_obstacles=True: unifies vertical pillars + 3D horizontal bars/overhangs/sills
+    in BOTH Standard and Hard modes, with a seafloor at Z = -3.50 m:
+      - Standard 3D: 1-2 scattered 3D boxes + 2-4 vertical pillars.
+      - Hard 3D:     1 direct blocking 3D box perpendicular to start->target + 3-4 pillars
+                     (forcing combined vertical heave and lateral sway/yaw avoidance).
     """
     if rng is None:
         rng = np.random.RandomState(seed)
 
     # 1. Sample Target (360 degrees, underwater)
+    eff_z_max = min(float(z_max), -0.60) if enable_3d_obstacles else float(z_max)
     r_target_xy = float(rng.uniform(min_dist, max_dist))
     theta_target = float(rng.uniform(-np.pi, np.pi))
-    z_target = float(rng.uniform(z_min, z_max))
+    z_target = float(rng.uniform(z_min, eff_z_max))
     tx = float(start_pos[0] + r_target_xy * np.cos(theta_target))
     ty = float(start_pos[1] + r_target_xy * np.sin(theta_target))
     tz = float(z_target)
     target = np.array([round(tx, 3), round(ty, 3), round(tz, 3)], dtype=np.float64)
 
     pillars: List[np.ndarray] = []
+    boxes: List[np.ndarray] = []
+    box_types: List[str] = []
     max_radial_span = float(r_target_xy * 0.95)
+
+    if enable_3d_obstacles:
+        u = np.array([np.cos(theta_target), np.sin(theta_target)], dtype=np.float64)
+        v = np.array([-np.sin(theta_target), np.cos(theta_target)], dtype=np.float64)
+
+        if hard:
+            # Hard 3D: 1 direct blocking 3D box (bar / overhang / sill) across start->target
+            arch = BOX_ARCHETYPE_NAMES[int(rng.randint(0, len(BOX_ARCHETYPE_NAMES)))]
+            d_low = max(1.25, 0.36 * r_target_xy)
+            d_high = min(r_target_xy - 1.20, 0.64 * r_target_xy)
+            if d_low > d_high:
+                d_low = d_high = 0.5 * r_target_xy
+
+            for _ in range(120):
+                d_along = float(rng.uniform(d_low, d_high))
+                d_lat = float(rng.uniform(-0.35, 0.35))
+                bx = float(start_pos[0] + d_along * u[0] + d_lat * v[0])
+                by = float(start_pos[1] + d_along * u[1] + d_lat * v[1])
+                yaw = theta_target + float(rng.uniform(-np.radians(12.0), np.radians(12.0)))
+                cand_box = _make_box_from_archetype(arch, bx, by, yaw, rng)
+                if _is_valid_box(cand_box, start_pos, target, boxes):
+                    boxes.append(cand_box)
+                    box_types.append(arch)
+                    break
+
+            # Add 3-4 vertical pillars (1-2 in frontal cone + remaining 360 deg)
+            num_pillars = int(rng.randint(3, 5))
+            num_cone = min(int(rng.randint(1, 3)), num_pillars)
+            for _ in range(num_cone):
+                cand = _sample_angle_cone_pillar(
+                    rng, start_pos, target, pillars,
+                    theta_target, float(np.radians(45.0)),
+                    min_clearance_start + 0.10, max_radial_span,
+                    min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                    attempts=250, boxes=boxes,
+                )
+                if cand is not None:
+                    pillars.append(cand)
+            for _ in range(max(0, num_pillars - len(pillars))):
+                cand = _sample_angle_cone_pillar(
+                    rng, start_pos, target, pillars,
+                    0.0, float(np.pi),
+                    min_clearance_start + 0.10, max_radial_span,
+                    min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                    attempts=250, boxes=boxes,
+                )
+                if cand is not None:
+                    pillars.append(cand)
+        else:
+            # Standard 3D: 1-2 scattered 3D boxes + 2-4 vertical pillars
+            num_boxes = int(rng.randint(1, 3))
+            # Avoid duplicate overhang/sill names by capping each archetype cleanly to available GUI slots
+            used_non_bar = set()
+            for _ in range(num_boxes):
+                avail = [a for a in BOX_ARCHETYPE_NAMES if (a == 'bar' or a not in used_non_bar)]
+                arch = avail[int(rng.randint(0, len(avail)))]
+                for _ in range(150):
+                    r_b = float(rng.uniform(1.30, max(1.40, max_radial_span)))
+                    th_b = float(rng.uniform(-np.pi, np.pi))
+                    bx = float(start_pos[0] + r_b * np.cos(th_b))
+                    by = float(start_pos[1] + r_b * np.sin(th_b))
+                    yaw = float(rng.uniform(-np.pi, np.pi))
+                    cand_box = _make_box_from_archetype(arch, bx, by, yaw, rng)
+                    if _is_valid_box(cand_box, start_pos, target, boxes):
+                        boxes.append(cand_box)
+                        box_types.append(arch)
+                        if arch != 'bar':
+                            used_non_bar.add(arch)
+                        break
+
+            num_pillars = int(rng.randint(2, 5))
+            for _ in range(num_pillars):
+                cand = _sample_angle_cone_pillar(
+                    rng, start_pos, target, pillars,
+                    0.0, float(np.pi),
+                    min_clearance_start + 0.10, max_radial_span,
+                    min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                    attempts=250, boxes=boxes,
+                )
+                if cand is not None:
+                    pillars.append(cand)
+
+        obstacles_arr = np.array(pillars, dtype=np.float64) if pillars else np.empty((0, 3), dtype=np.float64)
+        boxes_arr = np.array(boxes, dtype=np.float64) if boxes else np.empty((0, 7), dtype=np.float64)
+        return {
+            'target': target,
+            'obstacles': obstacles_arr,
+            'obstacle': obstacles_arr[0] if len(obstacles_arr) > 0 else np.array([100.0, 100.0, -100.0]),
+            'boxes': boxes_arr,
+            'box_types': box_types,
+            'floor_z': DEFAULT_FLOOR_Z,
+            'r_target': float(r_target_xy),
+            'theta_target_deg': float(np.degrees(theta_target)),
+            'num_obstacles': len(pillars) + len(boxes),
+            'num_pillars': len(pillars),
+            'num_boxes': len(boxes),
+            'hard': bool(hard),
+            'is_3d': True,
+        }
 
     if hard:
         eff_min = max(min_num_obstacles, 5)
@@ -241,10 +421,14 @@ def sample_scenario(
         'target': target,
         'obstacles': obstacles_arr,
         'obstacle': obstacles_arr[0],  # Backward compatibility
+        'boxes': np.empty((0, 7), dtype=np.float64),
+        'box_types': [],
+        'floor_z': None,
         'r_target': float(r_target_xy),
         'theta_target_deg': float(np.degrees(theta_target)),
         'num_obstacles': len(pillars),
         'hard': bool(hard),
+        'is_3d': False,
     }
 
 
@@ -259,6 +443,7 @@ def sample_epoch_scenarios(
     min_num_obstacles: int = 3,
     max_num_obstacles: int = 6,
     hard_ratio: float = 0.0,
+    enable_3d_obstacles: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Generates a deterministic set of M multi-obstacle environment scenarios
@@ -277,6 +462,7 @@ def sample_epoch_scenarios(
                 min_num_obstacles=min_num_obstacles,
                 max_num_obstacles=max_num_obstacles,
                 hard=(hard_ratio > 0.0),
+                enable_3d_obstacles=enable_3d_obstacles,
             )
         ]
 
@@ -293,6 +479,7 @@ def sample_epoch_scenarios(
             min_num_obstacles=min_num_obstacles,
             max_num_obstacles=max_num_obstacles,
             hard=(i < num_hard),
+            enable_3d_obstacles=enable_3d_obstacles,
         )
         for i in range(num_samples)
     ]
@@ -308,6 +495,7 @@ def sample_validation_scenarios(
     z_max: float = -0.5,
     min_num_obstacles: int = 3,
     max_num_obstacles: int = 6,
+    enable_3d_obstacles: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Generates a fixed, deterministic validation set of scenarios on dedicated seeds
@@ -331,6 +519,7 @@ def sample_validation_scenarios(
             min_num_obstacles=min_num_obstacles,
             max_num_obstacles=max_num_obstacles,
             hard=(i < num_hard),
+            enable_3d_obstacles=enable_3d_obstacles,
         )
         scen['seed'] = seed
         scenarios.append(scen)

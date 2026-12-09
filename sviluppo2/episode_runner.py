@@ -23,7 +23,11 @@ except ImportError:
     SetEntityPose = None
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
-from sviluppo2.point_cloud import compute_synthetic_spherical_obs
+from sviluppo2.point_cloud import (
+    DEFAULT_PILLAR_RADIUS,
+    compute_synthetic_spherical_obs,
+    point_to_boxes_surface_dist,
+)
 from sviluppo2.sensor_node import SensorNode
 
 
@@ -182,6 +186,80 @@ def teleport_obstacles(
     return teleport_models_vector(calls)
 
 
+def teleport_boxes(
+    boxes: Optional[np.ndarray],
+    box_types: Optional[List[str]] = None,
+    floor_z: Optional[float] = None,
+    origin: Tuple[float, float] = (0.0, 0.0),
+    node=None,
+    client=None,
+) -> bool:
+    """
+    Moves visual 3D OBB archetype models (`bar`, `overhang`, `sill`, `wall`)
+    and optional `seafloor_plane` in Gazebo GUI.
+    Unused archetype slots are hidden at z = -100 m.
+    """
+    ax, ay = float(origin[0]), float(origin[1])
+    slot_pools = {
+        'bar': [f'obstacle_box_bar_{i}' for i in range(1, 4)],
+        'overhang': [f'obstacle_box_overhang_{i}' for i in range(1, 4)],
+        'sill': [f'obstacle_box_sill_{i}' for i in range(1, 4)],
+        'wall': [f'obstacle_box_wall_{i}' for i in range(1, 13)],
+    }
+    used_idx = {k: 0 for k in slot_pools}
+    calls: List[Tuple[str, float, float, float, float]] = []
+
+    if boxes is not None and len(boxes) > 0:
+        box_arr = np.asarray(boxes, dtype=np.float64).reshape(-1, 7)
+        types_list = list(box_types) if box_types else ['bar'] * len(box_arr)
+        for b, btype in zip(box_arr, types_list):
+            key = btype if btype in slot_pools else 'bar'
+            pool = slot_pools[key]
+            idx = used_idx[key]
+            if idx < len(pool):
+                calls.append((pool[idx], ax + float(b[0]), ay + float(b[1]), float(b[2]), float(b[6])))
+                used_idx[key] += 1
+
+    for key, pool in slot_pools.items():
+        for idx in range(used_idx[key], len(pool)):
+            calls.append((pool[idx], ax + 100.0, ay + 100.0, -100.0, 0.0))
+
+    if floor_z is not None:
+        calls.append(('seafloor_plane', ax, ay, float(floor_z), 0.0))
+    else:
+        calls.append(('seafloor_plane', ax, ay, -100.0, 0.0))
+
+    if node is not None and client is not None:
+        return teleport_via_ros_service(node, client, calls, timeout_sec=1.0)
+    return teleport_models_vector(calls)
+
+
+def compute_obstacle_surface_dists(
+    pos_local: np.ndarray,
+    pillars_local: Optional[np.ndarray],
+    boxes_local: Optional[np.ndarray] = None,
+    pillar_radius: float = DEFAULT_PILLAR_RADIUS,
+) -> np.ndarray:
+    """
+    Returns surface-to-robot-center distances (m) for all vertical pillars (XY distance - r)
+    concatenated with exact 3D surface distances for all oriented boxes (OBBs).
+    """
+    parts: List[np.ndarray] = []
+    if pillars_local is not None:
+        obs_arr = np.asarray(pillars_local, dtype=np.float64)
+        if obs_arr.size > 0:
+            obs_arr = obs_arr.reshape(-1, 3)
+            p_dists = np.linalg.norm(pos_local[:2] - obs_arr[:, :2], axis=1) - float(pillar_radius)
+            parts.append(p_dists)
+    if boxes_local is not None:
+        b_dists = point_to_boxes_surface_dist(pos_local, boxes_local)
+        if b_dists.size > 0:
+            parts.append(b_dists)
+    if not parts:
+        return np.empty(0, dtype=np.float64)
+    return np.concatenate(parts)
+
+
 # ==============================================================================
 # Shared Fitness Computation
 # ==============================================================================
@@ -297,6 +375,8 @@ class EpisodeRunner(SensorNode):
             ],
             dtype=np.float64,
         )
+        self.boxes_world = np.empty((0, 7), dtype=np.float64)
+        self.floor_z: Optional[float] = None
 
         # Target marker for RViz and persistent ROS 2 client for fast teleportation
         self.marker_pub = self.create_publisher(Marker, f'/{self.namespace}/target_marker', 10)
@@ -316,9 +396,13 @@ class EpisodeRunner(SensorNode):
         noise_std: float = 0.0,
         dropout_prob: float = 0.0,
         rng: Optional[Any] = None,
+        boxes_world: Optional[np.ndarray] = None,
+        floor_z: Optional[float] = None,
     ) -> np.ndarray:
         """Builds the 80-dim observation: 72 spherical proximity cells + 8 nav features."""
         obs_arr = self.obstacles_world if obstacles_world is None else obstacles_world
+        boxes_arr = self.boxes_world if boxes_world is None else boxes_world
+        eff_floor = self.floor_z if floor_z is None else floor_z
         grid_72, _ = compute_synthetic_spherical_obs(
             pos_local=self.pos_world,
             quat_world=self.quat_world,
@@ -327,6 +411,8 @@ class EpisodeRunner(SensorNode):
             noise_std=noise_std,
             dropout_prob=dropout_prob,
             rng=rng,
+            boxes_local=boxes_arr if (boxes_arr is not None and len(boxes_arr) > 0) else None,
+            floor_z=eff_floor,
         )
         nav_obs = self.get_nav_observation(target_world)
         return np.concatenate([grid_72, nav_obs]).astype(np.float64)
@@ -440,8 +526,11 @@ class EpisodeRunner(SensorNode):
         rng: Optional[Any] = None,
         energy_weight: float = 0.005,
         jerk_weight: float = 0.0,
+        box_obstacles: Optional[Union[np.ndarray, List]] = None,
+        box_types: Optional[List[str]] = None,
+        floor_z: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Runs a 10 Hz closed-loop episode towards target_pos avoiding obstacle_positions."""
+        """Runs a 10 Hz closed-loop episode towards target_pos avoiding pillars and optional 3D boxes."""
         if weights is not None:
             self.nn.set_weights_flat(weights)
 
@@ -451,12 +540,33 @@ class EpisodeRunner(SensorNode):
         origin_xy = (float(self.arena_origin[0]), float(self.arena_origin[1]))
         if obstacle_positions is not None:
             obs_arr = np.asarray(obstacle_positions, dtype=np.float64)
-            self.obstacles_world = obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64)
+            if obs_arr.size == 0:
+                self.obstacles_world = np.empty((0, 3), dtype=np.float64)
+            else:
+                self.obstacles_world = obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64)
             if self.teleport_gazebo_obstacles:
                 teleport_obstacles(
                     self.obstacles_world,
                     max_pillars=max(self.max_pillars, len(self.obstacles_world)),
                     prefix=self.pillar_prefix,
+                    origin=origin_xy,
+                    node=self,
+                    client=self.set_pose_client,
+                )
+
+        if box_obstacles is not None:
+            b_arr = np.asarray(box_obstacles, dtype=np.float64)
+            self.boxes_world = b_arr.reshape(-1, 7) if b_arr.size > 0 else np.empty((0, 7), dtype=np.float64)
+        else:
+            self.boxes_world = np.empty((0, 7), dtype=np.float64)
+        self.floor_z = float(floor_z) if floor_z is not None else None
+
+        if self.teleport_gazebo_obstacles and self.namespace == 'bluerov2':
+            if len(self.boxes_world) > 0 or self.floor_z is not None:
+                teleport_boxes(
+                    self.boxes_world,
+                    box_types=box_types,
+                    floor_z=self.floor_z,
                     origin=origin_xy,
                     node=self,
                     client=self.set_pose_client,
@@ -491,12 +601,16 @@ class EpisodeRunner(SensorNode):
         accumulated_progress = 0.0
         accumulated_proximity_penalty = 0.0
 
-        # Obstacle & surface safety boundaries (pillar r=0.30 m + ROV half-size 0.24 m = 0.54 m)
-        danger_zone_radius = 0.95
-        hard_collision_radius = 0.54
+        # Obstacle, surface & optional seafloor safety boundaries
+        # Unified surface clearance: ROV hull half-size = 0.24 m, repulsive cushion = 0.65 m
+        # (for r=0.30 m pillars, corresponds exactly to 0.54 m hard collision & 0.95 m danger zone)
+        danger_zone_surf = 0.65
+        hard_collision_surf = 0.24
         surface_warning_z = -0.25
         surface_breach_z = -0.05
-        prev_pillar_dists = np.linalg.norm(self.pos_world[:2] - self.obstacles_world[:, :2], axis=1)
+        floor_warning_z = (self.floor_z + 0.25) if self.floor_z is not None else None
+        floor_breach_z = (self.floor_z + 0.05) if self.floor_z is not None else None
+        prev_surf_dists = compute_obstacle_surface_dists(self.pos_world, self.obstacles_world, self.boxes_world)
 
         dt = 1.0 / control_freq
         max_steps = int(max_duration * control_freq)
@@ -548,23 +662,28 @@ class EpisodeRunner(SensorNode):
                     self.get_logger().info(f'[EARLY EXIT] Target Reached at step {step}! Dist: {curr_dist:.2f}m')
                 break
 
-            # 2. Nearest-obstacle repulsive potential field
-            pillar_dists = np.linalg.norm(self.pos_world[:2] - self.obstacles_world[:, :2], axis=1)
-            nearest_idx = int(np.argmin(pillar_dists))
-            pillar_dist = float(pillar_dists[nearest_idx])
+            # 2. Nearest-obstacle repulsive potential field (unified across pillars & 3D boxes)
+            surf_dists = compute_obstacle_surface_dists(self.pos_world, self.obstacles_world, self.boxes_world)
+            if surf_dists.size > 0:
+                nearest_idx = int(np.argmin(surf_dists))
+                nearest_surf = float(surf_dists[nearest_idx])
+            else:
+                nearest_idx = -1
+                nearest_surf = float('inf')
 
-            if pillar_dist < danger_zone_radius and curr_dist > 0.60:
+            if nearest_surf < danger_zone_surf and curr_dist > 0.60:
                 penetration = min(
                     1.0,
-                    max(0.0, (danger_zone_radius - pillar_dist) / (danger_zone_radius - hard_collision_radius)),
+                    max(0.0, (danger_zone_surf - nearest_surf) / (danger_zone_surf - hard_collision_surf)),
                 )
                 accumulated_proximity_penalty += 10.0 * (penetration ** 2)
-                step_obs_closing = prev_pillar_dists[nearest_idx] - pillar_dist
-                if step_obs_closing > 0.0:
-                    accumulated_proximity_penalty += 50.0 * step_obs_closing
-            prev_pillar_dists = pillar_dists.copy()
+                if prev_surf_dists.size == surf_dists.size and nearest_idx >= 0:
+                    step_obs_closing = float(prev_surf_dists[nearest_idx] - nearest_surf)
+                    if step_obs_closing > 0.0:
+                        accumulated_proximity_penalty += 50.0 * step_obs_closing
+            prev_surf_dists = surf_dists.copy()
 
-            # 3. Soft surface warning & hard surface breach
+            # 3. Soft surface/seafloor warnings & hard boundary breaches
             if self.pos_world[2] > surface_warning_z and curr_dist > 0.60:
                 surface_penetration = min(
                     1.0,
@@ -581,12 +700,29 @@ class EpisodeRunner(SensorNode):
                     )
                 break
 
-            # 4. Geometric hull-pillar collision
-            if pillar_dist < hard_collision_radius:
+            if floor_warning_z is not None and floor_breach_z is not None:
+                if self.pos_world[2] < floor_warning_z and curr_dist > 0.60:
+                    floor_penetration = min(
+                        1.0,
+                        max(0.0, (floor_warning_z - self.pos_world[2]) / (floor_warning_z - floor_breach_z)),
+                    )
+                    accumulated_proximity_penalty += 15.0 * (floor_penetration ** 2)
+                if self.pos_world[2] <= floor_breach_z:
+                    collision_occurred = True
+                    if verbose:
+                        self.get_logger().warn(
+                            f'[FLOOR BREACH] Step {step} (Z={self.pos_world[2]:.2f}m <= {floor_breach_z:.2f}m)'
+                        )
+                    break
+
+            # 4. Geometric hull-obstacle collision (pillars & 3D boxes)
+            if nearest_surf < hard_collision_surf:
                 collision_occurred = True
                 if verbose:
+                    n_p = len(self.obstacles_world)
+                    obs_tag = f'pillar #{nearest_idx + 1}' if nearest_idx < n_p else f'box3D #{nearest_idx - n_p + 1}'
                     self.get_logger().warn(
-                        f'[COLLISION] Hit obstacle #{nearest_idx + 1} at step {step} (PillarDist={pillar_dist:.2f}m)'
+                        f'[COLLISION] Hit {obs_tag} at step {step} (SurfClr={nearest_surf:.2f}m)'
                     )
                 break
 
@@ -597,6 +733,8 @@ class EpisodeRunner(SensorNode):
                 noise_std=sensor_noise_std,
                 dropout_prob=sensor_dropout_prob,
                 rng=rng,
+                boxes_world=self.boxes_world,
+                floor_z=self.floor_z,
             )
             actions = self.nn.forward(obs)
             surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
@@ -626,7 +764,7 @@ class EpisodeRunner(SensorNode):
                 self.get_logger().info(
                     f't={elapsed_sim:4.1f}s | Step {step:2d}/{max_steps} | '
                     f'Dist: {curr_dist:4.2f}m | MinDist: {min_dist:4.2f}m | '
-                    f'NearestObs: {pillar_dist:4.2f}m (#{nearest_idx + 1}) | '
+                    f'NearestObsClr: {nearest_surf:4.2f}m (#{nearest_idx + 1}) | '
                     f'Reward: {accumulated_progress:+.1f} | ProxPen: {-accumulated_proximity_penalty:.1f} | '
                     f'Cmd: [{surge:+.2f}, {sway:+.2f}, {heave:+.2f}, {yaw:+.2f}]'
                 )
@@ -671,6 +809,8 @@ class EpisodeRunner(SensorNode):
         fitness_dict['trajectory'] = np.array(trajectory)
         fitness_dict['commands'] = np.array(commands)
         fitness_dict['obstacles_world'] = self.obstacles_world.copy()
+        fitness_dict['boxes_world'] = self.boxes_world.copy()
+        fitness_dict['floor_z'] = self.floor_z
         return fitness_dict
 
 

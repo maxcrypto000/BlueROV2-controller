@@ -25,6 +25,38 @@ DEFAULT_RANGE_MAX: float = 20.0
 DEFAULT_NONLINEAR_SCALE: float = 1.5
 DEFAULT_PILLAR_RADIUS: float = 0.30
 DEFAULT_PILLAR_HEIGHT: float = 5.0
+DEFAULT_FLOOR_Z: float = -3.50
+
+
+def point_to_boxes_surface_dist(pos_local: np.ndarray, boxes_local: Optional[np.ndarray]) -> np.ndarray:
+    """
+    Computes exact Euclidean distance from `pos_local` (3,) to the surface of each
+    3D oriented bounding box in `boxes_local` of shape (B, 7): [cx, cy, cz, sx, sy, sz, yaw].
+    Returns 0.0 when the point is inside a box, or an empty (0,) array if no boxes exist.
+    """
+    if boxes_local is None:
+        return np.empty(0, dtype=np.float64)
+    boxes = np.asarray(boxes_local, dtype=np.float64)
+    if boxes.size == 0:
+        return np.empty(0, dtype=np.float64)
+    if boxes.ndim == 1:
+        boxes = boxes.reshape(1, -1)
+
+    pos = np.asarray(pos_local, dtype=np.float64)
+    rel = pos[None, :] - boxes[:, 0:3]  # (B, 3)
+    yaw = boxes[:, 6]
+    c = np.cos(yaw)
+    s = np.sin(yaw)
+
+    lx = c * rel[:, 0] + s * rel[:, 1]
+    ly = -s * rel[:, 0] + c * rel[:, 1]
+    lz = rel[:, 2]
+
+    half_ext = 0.5 * boxes[:, 3:6]
+    qx = np.maximum(np.abs(lx) - half_ext[:, 0], 0.0)
+    qy = np.maximum(np.abs(ly) - half_ext[:, 1], 0.0)
+    qz = np.maximum(np.abs(lz) - half_ext[:, 2], 0.0)
+    return np.sqrt(qx * qx + qy * qy + qz * qz)
 
 
 def _quat_to_rot_matrix(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
@@ -117,35 +149,24 @@ def hyperbolic_proximity(
     return np.clip(prox, 0.0, 1.0).astype(np.float32)
 
 
-def raycast_cylinders_point_cloud(
-    pos_local: np.ndarray,
-    quat_world: np.ndarray,
-    obstacles_local: np.ndarray,
-    pillar_radius: float = DEFAULT_PILLAR_RADIUS,
-    pillar_height: float = DEFAULT_PILLAR_HEIGHT,
-    range_min: float = DEFAULT_RANGE_MIN,
-    range_max: float = DEFAULT_RANGE_MAX,
-    ray_dirs_body: Optional[np.ndarray] = None,
-    noise_std: float = 0.0,
-    dropout_prob: float = 0.0,
-    rng: Optional[Any] = None,
+def _raycast_cylinders_t(
+    pos: np.ndarray,
+    dirs_world: np.ndarray,
+    obstacles_local: Optional[np.ndarray],
+    pillar_radius: float,
+    pillar_height: float,
+    range_min: float,
+    range_max: float,
 ) -> np.ndarray:
-    """
-    Stage 1: Analytic vectorized 3D ray-cylinder intersection with true line-of-sight occlusion.
-    Returns hit points of shape (K, 3) in robot body frame (float32).
-    """
+    """Returns closest valid hit distance per ray (M,) against vertical cylinders (np.inf on miss)."""
+    n_rays = dirs_world.shape[0]
+    if obstacles_local is None:
+        return np.full(n_rays, np.inf, dtype=np.float64)
     obs_arr = np.asarray(obstacles_local, dtype=np.float64)
     if obs_arr.size == 0:
-        return np.empty((0, 3), dtype=np.float32)
+        return np.full(n_rays, np.inf, dtype=np.float64)
     if obs_arr.ndim == 1:
         obs_arr = obs_arr.reshape(1, -1)
-
-    dirs_body = DEFAULT_RAY_DIRS_BODY if ray_dirs_body is None else np.asarray(ray_dirs_body, dtype=np.float64)
-    pos = np.asarray(pos_local, dtype=np.float64)
-    q = np.asarray(quat_world, dtype=np.float64)
-
-    R = _quat_to_rot_matrix(float(q[0]), float(q[1]), float(q[2]), float(q[3]))
-    dirs_world = dirs_body @ R.T  # (M, 3)
 
     dx = dirs_world[:, 0:1]  # (M, 1)
     dy = dirs_world[:, 1:2]  # (M, 1)
@@ -202,8 +223,136 @@ def raycast_cylinders_point_cloud(
         )
         t_best = np.where(valid_cap & (t_cap < t_best), t_cap, t_best)
 
-    # 3. Line-of-sight occlusion: closest obstacle hit per ray
-    t_min = np.min(t_best, axis=1)
+    return np.min(t_best, axis=1)
+
+
+def _raycast_boxes_t(
+    pos: np.ndarray,
+    dirs_world: np.ndarray,
+    boxes_local: Optional[np.ndarray],
+    range_min: float,
+    range_max: float,
+) -> np.ndarray:
+    """
+    Vectorized Kay-Kajiya slab ray-OBB intersection for 3D oriented boxes (B, 7):
+      [cx, cy, cz, sx, sy, sz, yaw].
+    Returns closest valid hit distance per ray (M,) (np.inf on miss).
+    """
+    n_rays = dirs_world.shape[0]
+    if boxes_local is None:
+        return np.full(n_rays, np.inf, dtype=np.float64)
+    boxes = np.asarray(boxes_local, dtype=np.float64)
+    if boxes.size == 0:
+        return np.full(n_rays, np.inf, dtype=np.float64)
+    if boxes.ndim == 1:
+        boxes = boxes.reshape(1, -1)
+
+    yaw = boxes[:, 6]
+    c = np.cos(yaw)[None, :]  # (1, B)
+    s = np.sin(yaw)[None, :]  # (1, B)
+
+    # Transform ray origin into each box's local frame (1, B)
+    rx = (pos[0] - boxes[:, 0])[None, :]
+    ry = (pos[1] - boxes[:, 1])[None, :]
+    rz = (pos[2] - boxes[:, 2])[None, :]
+    ox = c * rx + s * ry
+    oy = -s * rx + c * ry
+    oz = rz
+
+    # Transform ray directions into each box's local frame (M, B)
+    wdx = dirs_world[:, 0:1]
+    wdy = dirs_world[:, 1:2]
+    wdz = dirs_world[:, 2:3]
+    dx = wdx * c + wdy * s
+    dy = -wdx * s + wdy * c
+    dz = np.broadcast_to(wdz, dx.shape)
+
+    hx = (0.5 * boxes[:, 3])[None, :]
+    hy = (0.5 * boxes[:, 4])[None, :]
+    hz = (0.5 * boxes[:, 5])[None, :]
+
+    t_enter = np.full(dx.shape, -np.inf, dtype=np.float64)
+    t_exit = np.full(dx.shape, np.inf, dtype=np.float64)
+
+    for ou, du, hu in ((ox, dx, hx), (oy, dy, hy), (oz, dz, hz)):
+        non_par = np.abs(du) > 1e-12
+        safe_du = np.where(non_par, du, 1.0)
+        t1 = (-hu - ou) / safe_du
+        t2 = (hu - ou) / safe_du
+        slab_lo = np.minimum(t1, t2)
+        slab_hi = np.maximum(t1, t2)
+
+        inside_slab = np.abs(ou) <= hu
+        axis_lo = np.where(non_par, slab_lo, np.where(inside_slab, -np.inf, np.inf))
+        axis_hi = np.where(non_par, slab_hi, np.where(inside_slab, np.inf, -np.inf))
+
+        t_enter = np.maximum(t_enter, axis_lo)
+        t_exit = np.minimum(t_exit, axis_hi)
+
+    r_min = float(range_min)
+    r_max = float(range_max)
+    t_hit = np.where(t_enter >= r_min, t_enter, t_exit)
+    valid = (t_exit >= t_enter) & (t_hit >= r_min) & (t_hit <= r_max)
+    t_boxes = np.where(valid, t_hit, np.inf)
+    return np.min(t_boxes, axis=1)
+
+
+def _raycast_floor_t(
+    pos: np.ndarray,
+    dirs_world: np.ndarray,
+    floor_z: Optional[float],
+    range_min: float,
+    range_max: float,
+) -> np.ndarray:
+    """Returns hit distance per ray (M,) against horizontal seafloor plane z = floor_z."""
+    n_rays = dirs_world.shape[0]
+    if floor_z is None:
+        return np.full(n_rays, np.inf, dtype=np.float64)
+    dz = dirs_world[:, 2]
+    downward = dz < -1e-9
+    safe_dz = np.where(downward, dz, -1.0)
+    t = (float(floor_z) - float(pos[2])) / safe_dz
+    valid = downward & (t >= float(range_min)) & (t <= float(range_max))
+    return np.where(valid, t, np.inf)
+
+
+def raycast_scene_point_cloud(
+    pos_local: np.ndarray,
+    quat_world: np.ndarray,
+    obstacles_local: Optional[np.ndarray],
+    boxes_local: Optional[np.ndarray] = None,
+    floor_z: Optional[float] = None,
+    pillar_radius: float = DEFAULT_PILLAR_RADIUS,
+    pillar_height: float = DEFAULT_PILLAR_HEIGHT,
+    range_min: float = DEFAULT_RANGE_MIN,
+    range_max: float = DEFAULT_RANGE_MAX,
+    ray_dirs_body: Optional[np.ndarray] = None,
+    noise_std: float = 0.0,
+    dropout_prob: float = 0.0,
+    rng: Optional[Any] = None,
+) -> np.ndarray:
+    """
+    Stage 1: Analytic vectorized 3D ray-scene intersection (vertical cylinders +
+    3D oriented boxes + optional horizontal seafloor) with exact line-of-sight occlusion.
+    Returns hit points of shape (K, 3) in robot body frame (float32).
+    """
+    dirs_body = DEFAULT_RAY_DIRS_BODY if ray_dirs_body is None else np.asarray(ray_dirs_body, dtype=np.float64)
+    pos = np.asarray(pos_local, dtype=np.float64)
+    q = np.asarray(quat_world, dtype=np.float64)
+
+    R = _quat_to_rot_matrix(float(q[0]), float(q[1]), float(q[2]), float(q[3]))
+    dirs_world = dirs_body @ R.T  # (M, 3)
+
+    t_min = _raycast_cylinders_t(
+        pos, dirs_world, obstacles_local, pillar_radius, pillar_height, range_min, range_max
+    )
+    if boxes_local is not None:
+        t_box = _raycast_boxes_t(pos, dirs_world, boxes_local, range_min, range_max)
+        t_min = np.minimum(t_min, t_box)
+    if floor_z is not None:
+        t_floor = _raycast_floor_t(pos, dirs_world, floor_z, range_min, range_max)
+        t_min = np.minimum(t_min, t_floor)
+
     hit_mask = np.isfinite(t_min)
     if not np.any(hit_mask):
         return np.empty((0, 3), dtype=np.float32)
@@ -211,7 +360,8 @@ def raycast_cylinders_point_cloud(
     t_hits = t_min[hit_mask]
     hit_dirs_body = dirs_body[hit_mask]
 
-    # 4. Optional training augmentation: dropout then Gaussian range noise
+    r_min = float(range_min)
+    r_max = float(range_max)
     if dropout_prob > 0.0 or noise_std > 0.0:
         rand_src = rng if rng is not None else np.random
         if dropout_prob > 0.0:
@@ -227,8 +377,40 @@ def raycast_cylinders_point_cloud(
                 r_max,
             )
 
-    points_body = (hit_dirs_body * t_hits[:, None]).astype(np.float32)
-    return points_body
+    return (hit_dirs_body * t_hits[:, None]).astype(np.float32)
+
+
+def raycast_cylinders_point_cloud(
+    pos_local: np.ndarray,
+    quat_world: np.ndarray,
+    obstacles_local: np.ndarray,
+    pillar_radius: float = DEFAULT_PILLAR_RADIUS,
+    pillar_height: float = DEFAULT_PILLAR_HEIGHT,
+    range_min: float = DEFAULT_RANGE_MIN,
+    range_max: float = DEFAULT_RANGE_MAX,
+    ray_dirs_body: Optional[np.ndarray] = None,
+    noise_std: float = 0.0,
+    dropout_prob: float = 0.0,
+    rng: Optional[Any] = None,
+) -> np.ndarray:
+    """
+    Backward-compatible cylinder-only wrapper around `raycast_scene_point_cloud`.
+    """
+    return raycast_scene_point_cloud(
+        pos_local=pos_local,
+        quat_world=quat_world,
+        obstacles_local=obstacles_local,
+        boxes_local=None,
+        floor_z=None,
+        pillar_radius=pillar_radius,
+        pillar_height=pillar_height,
+        range_min=range_min,
+        range_max=range_max,
+        ray_dirs_body=ray_dirs_body,
+        noise_std=noise_std,
+        dropout_prob=dropout_prob,
+        rng=rng,
+    )
 
 
 def encode_point_cloud_spherical(
@@ -305,17 +487,21 @@ def compute_synthetic_spherical_obs(
     noise_std: float = 0.0,
     dropout_prob: float = 0.0,
     rng: Optional[Any] = None,
+    boxes_local: Optional[np.ndarray] = None,
+    floor_z: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Runs the full 2-stage synthetic perception pipeline:
-    1. Raycasts cylinders in 3D -> (K, 3) body-frame point cloud.
+    1. Raycasts cylinders (+ optional 3D OBBs & seafloor) -> (K, 3) body-frame point cloud.
     2. Encodes the point cloud into the spherical proximity grid -> (72,) float32.
     Returns (grid_72, points_body).
     """
-    points_body = raycast_cylinders_point_cloud(
+    points_body = raycast_scene_point_cloud(
         pos_local=pos_local,
         quat_world=quat_world,
         obstacles_local=obstacles_local,
+        boxes_local=boxes_local,
+        floor_z=floor_z,
         pillar_radius=pillar_radius,
         pillar_height=pillar_height,
         range_min=range_min,

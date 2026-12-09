@@ -112,6 +112,56 @@ def generate_world_sdf(
     </model>""")
 
         if num_arenas <= 1:
+            # Visual 3D OBB archetype slots (hidden at z=-100 until teleported by EpisodeRunner)
+            box_specs = [
+                ('obstacle_box_bar_1',      0.45, 3.20, 0.55, '0.95 0.45 0.10 1.0'),
+                ('obstacle_box_bar_2',      0.45, 3.20, 0.55, '0.95 0.45 0.10 1.0'),
+                ('obstacle_box_bar_3',      0.45, 3.20, 0.55, '0.95 0.45 0.10 1.0'),
+                ('obstacle_box_overhang_1', 0.45, 3.40, 2.20, '0.70 0.20 0.85 1.0'),
+                ('obstacle_box_overhang_2', 0.45, 3.40, 2.20, '0.70 0.20 0.85 1.0'),
+                ('obstacle_box_overhang_3', 0.45, 3.40, 2.20, '0.70 0.20 0.85 1.0'),
+                ('obstacle_box_sill_1',     0.45, 3.40, 1.95, '0.90 0.72 0.10 1.0'),
+                ('obstacle_box_sill_2',     0.45, 3.40, 1.95, '0.90 0.72 0.10 1.0'),
+                ('obstacle_box_sill_3',     0.45, 3.40, 1.95, '0.90 0.72 0.10 1.0'),
+            ] + [
+                (f'obstacle_box_wall_{i}',  0.45, 3.60, 3.80, '0.18 0.52 0.62 0.95')
+                for i in range(1, 13)
+            ]
+            for bname, bsx, bsy, bsz, rgba in box_specs:
+                pillars_xml.append(f"""
+    <model name="{bname}">
+      <static>true</static>
+      <pose>100.0 100.0 -100.0 0 0 0</pose>
+      <link name="box_link">
+        <collision name="box_collision">
+          <geometry><box><size>{bsx:.3f} {bsy:.3f} {bsz:.3f}</size></box></geometry>
+        </collision>
+        <visual name="box_visual">
+          <geometry><box><size>{bsx:.3f} {bsy:.3f} {bsz:.3f}</size></box></geometry>
+          <material>
+            <ambient>{rgba}</ambient>
+            <diffuse>{rgba}</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>""")
+
+            pillars_xml.append("""
+    <!-- Visual-only Seafloor Plane (hidden at z=-100 unless 3D obstacles mode is active) -->
+    <model name="seafloor_plane">
+      <static>true</static>
+      <pose>0.0 0.0 -100.0 0 0 0</pose>
+      <link name="floor_link">
+        <visual name="floor_visual">
+          <geometry><box><size>50.0 50.0 0.04</size></box></geometry>
+          <material>
+            <ambient>0.55 0.42 0.25 0.35</ambient>
+            <diffuse>0.55 0.42 0.25 0.35</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>""")
+
             if sensors:
                 # Above-water-only buoy (Z in [+1.0, +2.2]m) so Gazebo gpu_ray sonar NEVER hits it
                 pillars_xml.append(f"""
