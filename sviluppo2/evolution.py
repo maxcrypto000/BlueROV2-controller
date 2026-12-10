@@ -60,6 +60,7 @@ class EvolutionStrategy:
         alpha_decay: float = 1.0,
         sigma_decay: float = 1.0,
         min_sigma: float = 0.02,
+        decay_start_epoch: int = 1,
         antithetic: bool = True,
         optimizer: str = 'adam',
         fitness_shaping: str = 'rank',
@@ -77,6 +78,7 @@ class EvolutionStrategy:
         self.alpha_decay = float(alpha_decay)
         self.sigma_decay = float(sigma_decay)
         self.min_sigma = float(min_sigma)
+        self.decay_start_epoch = max(1, int(decay_start_epoch))
         self.antithetic = antithetic
         self.optimizer = str(optimizer).lower()
         self.fitness_shaping = str(fitness_shaping).lower()
@@ -170,10 +172,11 @@ class EvolutionStrategy:
 
         self.theta += step
 
-        # Parameter annealing (constant if decay=1.0)
-        self.sigma = max(self.min_sigma, self.sigma * self.sigma_decay)
-        self.alpha *= self.alpha_decay
+        # Parameter annealing (constant if decay=1.0, or deferred until decay_start_epoch)
         self.generation += 1
+        if (self.generation + 1) >= self.decay_start_epoch:
+            self.sigma = max(self.min_sigma, self.sigma * self.sigma_decay)
+            self.alpha *= self.alpha_decay
 
         return {
             'epoch': self.generation,
@@ -326,6 +329,11 @@ def evaluate_validation_set(
     hard_ok = sum(1 for _, r in hard_pairs if r.get('reached_target', False))
     std_ok = sum(1 for _, r in std_pairs if r.get('reached_target', False))
 
+    shallow_pairs = [(s, r) for s, r in zip(val_scenarios, results) if s.get('floor_mode') == 'shallow']
+    open_pairs = [(s, r) for s, r in zip(val_scenarios, results) if s.get('floor_mode') in ('deep', 'none_3d', 'none_pillars')]
+    shallow_ok = sum(1 for _, r in shallow_pairs if r.get('reached_target', False))
+    open_ok = sum(1 for _, r in open_pairs if r.get('reached_target', False))
+
     return {
         'val_success_rate': 100.0 * success_count / total,
         'val_crash_rate': 100.0 * crash_count / total,
@@ -336,6 +344,10 @@ def evaluate_validation_set(
         'val_hard_total': len(hard_pairs),
         'val_std_ok': std_ok,
         'val_std_total': len(std_pairs),
+        'val_shallow_ok': shallow_ok,
+        'val_shallow_total': len(shallow_pairs),
+        'val_open_ok': open_ok,
+        'val_open_total': len(open_pairs),
         'val_sec': time.time() - val_t0,
     }
 
@@ -360,7 +372,13 @@ def _print_training_banner(
 
     if config.get('enable_3d_obstacles', False):
         hard_pct = int(round(hard_ratio * 100))
-        obstacle_mode_str = f"UNIFIED 3D (Pillars + Bars/Overhangs/Sills + Seafloor -3.5m | {hard_pct}% Hard)"
+        if config.get('randomize_floor', False):
+            obstacle_mode_str = (
+                f"UNIFIED 3D + FLOOR RANDOMIZATION "
+                f"(50% Floor -3.5m / 25% Deep [-7.5,-4.5]m / 25% Open Ocean None | {hard_pct}% Hard)"
+            )
+        else:
+            obstacle_mode_str = f"UNIFIED 3D (Pillars + Bars/Overhangs/Sills + Seafloor -3.5m | {hard_pct}% Hard)"
     elif hard_ratio >= 1.0:
         obstacle_mode_str = "HARD (100% Blocker + Slalom, 5-6 Pillars)"
     elif hard_ratio > 0.0:
@@ -382,12 +400,12 @@ def _print_training_banner(
     print(f"  * Genome Parameters:  {es.param_count:,} weights & biases")
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
     print(f"  * Optimizer/Shaping:  {es.optimizer.upper()} (beta1={es.adam_beta1}, beta2={es.adam_beta2}) | Shaping={es.fitness_shaping.upper()} | L2={es.weight_decay}")
-    print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={es.alpha_decay}), Sigma={es.sigma:.4f} (decay={es.sigma_decay}, min={es.min_sigma})")
+    print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={es.alpha_decay}), Sigma={es.sigma:.4f} (decay={es.sigma_decay}, min={es.min_sigma}, start_ep={es.decay_start_epoch})")
     print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {config['duration']:.1f}s")
     print(f"  * Monte Carlo:        {config['mc_samples']} random target scenarios per candidate (CRN)")
     print(f"  * Validation Set:     {val_info_str}")
     print(f"  * Total Epochs:       {config['num_epochs']}")
-    print(f"  * Target Range:       R in [3.0m, 5.0m], Z in [-2.8m, -0.5m]")
+    print(f"  * Target Range:       R in [3.0m, {config.get('max_dist', 5.0):.1f}m], Z in [-2.8m, -0.5m]")
     print(f"  * Obstacle Layout:    {obstacle_mode_str}")
     print(f"  * Control Penalties:  energy_weight={config['energy_weight']:.4f} | jerk_weight={config['jerk_weight']:.2f}")
     print(f"  * Telemetry Log:      {config['csv_log_path']}")
@@ -405,6 +423,7 @@ def train_es(
     alpha_decay: float = 1.0,
     sigma_decay: float = 1.0,
     min_sigma: float = 0.02,
+    decay_start_epoch: int = 1,
     optimizer: str = 'adam',
     fitness_shaping: str = 'rank',
     weight_decay: float = 0.005,
@@ -426,6 +445,8 @@ def train_es(
     energy_weight: float = 0.005,
     jerk_weight: float = 0.0,
     enable_3d_obstacles: bool = False,
+    randomize_floor: bool = False,
+    max_dist: float = 5.0,
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -438,6 +459,7 @@ def train_es(
         alpha_decay=alpha_decay,
         sigma_decay=sigma_decay,
         min_sigma=min_sigma,
+        decay_start_epoch=decay_start_epoch,
         antithetic=True,
         optimizer=optimizer,
         fitness_shaping=fitness_shaping,
@@ -465,7 +487,9 @@ def train_es(
             num_episodes=val_episodes,
             start_seed=val_seed,
             hard_ratio=val_hard_ratio,
+            max_dist=max_dist,
             enable_3d_obstacles=enable_3d_obstacles,
+            randomize_floor=randomize_floor,
         )
         if val_episodes > 0
         else []
@@ -480,7 +504,9 @@ def train_es(
             'duration': duration,
             'mc_samples': mc_samples,
             'hard_ratio': hard_ratio,
+            'max_dist': max_dist,
             'enable_3d_obstacles': enable_3d_obstacles,
+            'randomize_floor': randomize_floor,
             'val_seed': val_seed,
             'sensor_noise_std': sensor_noise_std,
             'sensor_dropout_prob': sensor_dropout_prob,
@@ -530,8 +556,10 @@ def train_es(
             epoch=epoch,
             num_samples=mc_samples,
             base_seed=base_seed,
+            max_dist=max_dist,
             hard_ratio=hard_ratio,
             enable_3d_obstacles=enable_3d_obstacles,
+            randomize_floor=randomize_floor,
         )
 
         # Sample population
@@ -686,11 +714,17 @@ def train_es(
 
         if val_stats is not None:
             val_star = " [NEW BEST VAL!]" if is_new_val_best else ""
+            floor_breakdown = ""
+            if val_stats.get('val_shallow_total', 0) > 0 and val_stats.get('val_open_total', 0) > 0:
+                floor_breakdown = (
+                    f" | Floor3.5 {val_stats['val_shallow_ok']}/{val_stats['val_shallow_total']}, "
+                    f"Deep/Open {val_stats['val_open_ok']}/{val_stats['val_open_total']}"
+                )
             print(
                 f"  [VAL Ep {epoch:3d}] Succ: {val_stats['val_success_rate']:5.1f}% "
                 f"({val_stats['val_success_count']}/{val_stats['val_total']} | "
                 f"Hard {val_stats['val_hard_ok']}/{val_stats['val_hard_total']}, "
-                f"Std {val_stats['val_std_ok']}/{val_stats['val_std_total']}) | "
+                f"Std {val_stats['val_std_ok']}/{val_stats['val_std_total']}{floor_breakdown}) | "
                 f"ValFit: {val_stats['val_mean_fitness']:+7.2f} | "
                 f"Crash: {val_stats['val_crash_rate']:5.1f}% | "
                 f"BestVal: {es.best_val_success_rate:5.1f}% ({es.best_val_fitness:+.1f}){val_star} | "
@@ -723,6 +757,8 @@ def main():
     parser.add_argument("--alpha-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for alpha (default 1.0)")
     parser.add_argument("--sigma-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for sigma (default 1.0)")
     parser.add_argument("--min-sigma", type=float, default=0.02, help="Minimum floor for sigma during annealing (default 0.02)")
+    parser.add_argument("--decay-start-epoch", type=int, default=1, help="First epoch where alpha/sigma decay takes effect (default 1; e.g. 51 for Stable-Then-Decay)")
+    parser.add_argument("--max-dist", type=float, default=5.0, help="Maximum radial target distance in meters during training/validation (default 5.0)")
     parser.add_argument("--optimizer", type=str, choices=["adam", "sgd"], default="adam", help="Master genome optimizer (default adam)")
     parser.add_argument("--fitness-shaping", type=str, choices=["rank", "zscore"], default="rank", help="Fitness shaping method (default rank)")
     parser.add_argument("--weight-decay", type=float, default=0.005, help="L2 weight decay coefficient (default 0.005, 0 to disable)")
@@ -745,6 +781,7 @@ def main():
     parser.add_argument("--energy-weight", type=float, default=0.005, help="Fitness penalty weight on sum(||u||^2) (default 0.005; try 0.15-0.20 for smoother/efficient thrust)")
     parser.add_argument("--jerk-weight", type=float, default=0.0, help="Fitness penalty weight on sum(||u_t - u_{t-1}||^2) (default 0.0; try 4.0-5.0 to penalize abrupt command jumps)")
     parser.add_argument("--obstacles-3d", action="store_true", help="Enable unified 3D obstacles (vertical pillars + horizontal bars/overhangs/sills + seafloor at Z=-3.5m)")
+    parser.add_argument("--randomize-floor", action="store_true", help="Domain randomization of seafloor depth with --obstacles-3d (50%% Z=-3.5m, 25%% deep [-7.5,-4.5]m, 25%% open ocean None)")
     args = parser.parse_args()
 
     hard_ratio = float(np.clip(args.hard_ratio, 0.0, 1.0)) if args.hard_ratio is not None else (0.75 if args.hard else 0.0)
@@ -769,6 +806,7 @@ def main():
             alpha_decay=args.alpha_decay,
             sigma_decay=args.sigma_decay,
             min_sigma=args.min_sigma,
+            decay_start_epoch=args.decay_start_epoch,
             optimizer=args.optimizer,
             fitness_shaping=args.fitness_shaping,
             weight_decay=args.weight_decay,
@@ -790,6 +828,8 @@ def main():
             energy_weight=max(0.0, float(args.energy_weight)),
             jerk_weight=max(0.0, float(args.jerk_weight)),
             enable_3d_obstacles=bool(args.obstacles_3d),
+            randomize_floor=bool(args.randomize_floor),
+            max_dist=max(3.1, float(args.max_dist)),
         )
     finally:
         if hasattr(runner, 'stop_all'):

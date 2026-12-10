@@ -176,7 +176,9 @@ def _raycast_cylinders_t(
     oy = pos[1] - obs_arr[:, 1][None, :]  # (1, N)
     cz = obs_arr[:, 2][None, :]           # (1, N)
     half_h = 0.5 * float(pillar_height)
-    z_min = cz - half_h
+    # Extend vertical pillars deep underwater (-20m) so they remain visible in deep/open water
+    # (matching XY infinite-depth pillar collision checks) while preserving top emergence (z_max = cz + half_h).
+    z_min = np.minimum(cz - half_h, -20.0)
     z_max = cz + half_h
     oz = pos[2]
 

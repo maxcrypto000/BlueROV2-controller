@@ -182,22 +182,28 @@ def sample_scenario(
     min_clearance_target: float = 1.00,
     hard: bool = False,
     enable_3d_obstacles: bool = False,
+    floor_mode: str = 'fixed',
 ) -> Dict[str, Any]:
     """
     Samples an environment scenario with 1 Target, vertical pillars, and optional 3D OBBs.
 
     When enable_3d_obstacles=False (default): preserves exact legacy pillar-only scenarios.
     When enable_3d_obstacles=True: unifies vertical pillars + 3D horizontal bars/overhangs/sills
-    in BOTH Standard and Hard modes, with a seafloor at Z = -3.50 m:
-      - Standard 3D: 1-2 scattered 3D boxes + 2-4 vertical pillars.
-      - Hard 3D:     1 direct blocking 3D box perpendicular to start->target + 3-4 pillars
-                     (forcing combined vertical heave and lateral sway/yaw avoidance).
+    in BOTH Standard and Hard modes. `floor_mode` controls seafloor depth randomization:
+      - 'fixed' / 'shallow': seafloor at Z = -3.50 m with all archetypes ('bar', 'overhang', 'sill').
+      - 'deep':              seafloor randomized in [-7.50, -4.50] m with ('bar', 'overhang') only
+                             (no floating sill).
+      - 'none_3d':           no seafloor (floor_z=None, open deep water) with ('bar', 'overhang').
+      - 'none_pillars':      no seafloor (floor_z=None) and legacy pillar-only layout.
     """
     if rng is None:
         rng = np.random.RandomState(seed)
 
+    # Pure open-ocean pillar-only regime (used when randomize_floor=True)
+    effective_3d = bool(enable_3d_obstacles) and (floor_mode != 'none_pillars')
+
     # 1. Sample Target (360 degrees, underwater)
-    eff_z_max = min(float(z_max), -0.60) if enable_3d_obstacles else float(z_max)
+    eff_z_max = min(float(z_max), -0.60) if effective_3d else float(z_max)
     r_target_xy = float(rng.uniform(min_dist, max_dist))
     theta_target = float(rng.uniform(-np.pi, np.pi))
     z_target = float(rng.uniform(z_min, eff_z_max))
@@ -211,13 +217,25 @@ def sample_scenario(
     box_types: List[str] = []
     max_radial_span = float(r_target_xy * 0.95)
 
-    if enable_3d_obstacles:
+    if effective_3d:
+        if floor_mode in ('fixed', 'shallow'):
+            scen_floor_z: Optional[float] = DEFAULT_FLOOR_Z
+            allowed_archetypes = BOX_ARCHETYPE_NAMES
+        elif floor_mode == 'deep':
+            scen_floor_z = round(float(rng.uniform(-7.50, -4.50)), 2)
+            allowed_archetypes = ('bar', 'overhang')
+        elif floor_mode == 'none_3d':
+            scen_floor_z = None
+            allowed_archetypes = ('bar', 'overhang')
+        else:
+            raise ValueError(f"Unknown floor_mode: {floor_mode}")
+
         u = np.array([np.cos(theta_target), np.sin(theta_target)], dtype=np.float64)
         v = np.array([-np.sin(theta_target), np.cos(theta_target)], dtype=np.float64)
 
         if hard:
             # Hard 3D: 1 direct blocking 3D box (bar / overhang / sill) across start->target
-            arch = BOX_ARCHETYPE_NAMES[int(rng.randint(0, len(BOX_ARCHETYPE_NAMES)))]
+            arch = allowed_archetypes[int(rng.randint(0, len(allowed_archetypes)))]
             d_low = max(1.25, 0.36 * r_target_xy)
             d_high = min(r_target_xy - 1.20, 0.64 * r_target_xy)
             if d_low > d_high:
@@ -264,7 +282,7 @@ def sample_scenario(
             # Avoid duplicate overhang/sill names by capping each archetype cleanly to available GUI slots
             used_non_bar = set()
             for _ in range(num_boxes):
-                avail = [a for a in BOX_ARCHETYPE_NAMES if (a == 'bar' or a not in used_non_bar)]
+                avail = [a for a in allowed_archetypes if (a == 'bar' or a not in used_non_bar)]
                 arch = avail[int(rng.randint(0, len(avail)))]
                 for _ in range(150):
                     r_b = float(rng.uniform(1.30, max(1.40, max_radial_span)))
@@ -300,7 +318,8 @@ def sample_scenario(
             'obstacle': obstacles_arr[0] if len(obstacles_arr) > 0 else np.array([100.0, 100.0, -100.0]),
             'boxes': boxes_arr,
             'box_types': box_types,
-            'floor_z': DEFAULT_FLOOR_Z,
+            'floor_z': scen_floor_z,
+            'floor_mode': floor_mode,
             'r_target': float(r_target_xy),
             'theta_target_deg': float(np.degrees(theta_target)),
             'num_obstacles': len(pillars) + len(boxes),
@@ -424,12 +443,20 @@ def sample_scenario(
         'boxes': np.empty((0, 7), dtype=np.float64),
         'box_types': [],
         'floor_z': None,
+        'floor_mode': floor_mode,
         'r_target': float(r_target_xy),
         'theta_target_deg': float(np.degrees(theta_target)),
         'num_obstacles': len(pillars),
         'hard': bool(hard),
         'is_3d': False,
     }
+
+
+# Deterministic stratified seafloor domain randomization cycle (50% shallow -3.5m, 25% deep, 25% open ocean)
+FLOOR_RANDOMIZATION_CYCLE: Tuple[str, ...] = (
+    'shallow', 'shallow', 'deep', 'none_pillars',
+    'shallow', 'shallow', 'deep', 'none_3d',
+)
 
 
 def sample_epoch_scenarios(
@@ -444,11 +471,14 @@ def sample_epoch_scenarios(
     max_num_obstacles: int = 6,
     hard_ratio: float = 0.0,
     enable_3d_obstacles: bool = False,
+    randomize_floor: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Generates a deterministic set of M multi-obstacle environment scenarios
     for a specific epoch using Common Random Numbers (CRN).
     Ensures all candidates in the same generation face the exact same environments.
+    When enable_3d_obstacles=True and randomize_floor=True, applies stratified seafloor
+    domain randomization (50% shallow -3.5m, 25% deep [-7.5,-4.5]m, 25% open ocean None).
     """
     hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
     if num_samples <= 0:
@@ -463,6 +493,7 @@ def sample_epoch_scenarios(
                 max_num_obstacles=max_num_obstacles,
                 hard=(hard_ratio > 0.0),
                 enable_3d_obstacles=enable_3d_obstacles,
+                floor_mode=('shallow' if (enable_3d_obstacles and randomize_floor) else 'fixed'),
             )
         ]
 
@@ -480,6 +511,7 @@ def sample_epoch_scenarios(
             max_num_obstacles=max_num_obstacles,
             hard=(i < num_hard),
             enable_3d_obstacles=enable_3d_obstacles,
+            floor_mode=(FLOOR_RANDOMIZATION_CYCLE[i % len(FLOOR_RANDOMIZATION_CYCLE)] if (enable_3d_obstacles and randomize_floor) else 'fixed'),
         )
         for i in range(num_samples)
     ]
@@ -496,11 +528,15 @@ def sample_validation_scenarios(
     min_num_obstacles: int = 3,
     max_num_obstacles: int = 6,
     enable_3d_obstacles: bool = False,
+    randomize_floor: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Generates a fixed, deterministic validation set of scenarios on dedicated seeds
     (default 5000..5019, disjoint from training and benchmark 10000+).
     First round(num_episodes * hard_ratio) scenarios are hard; the rest are standard.
+    When enable_3d_obstacles=True and randomize_floor=True, evaluates across all seafloor
+    regimes (50% shallow -3.5m, 25% deep, 25% open ocean) so checkpoint selection rewards
+    universal altitude control.
     """
     if num_episodes <= 0:
         return []
@@ -510,6 +546,11 @@ def sample_validation_scenarios(
     scenarios: List[Dict[str, Any]] = []
     for i in range(num_episodes):
         seed = int(start_seed + i)
+        f_mode = (
+            FLOOR_RANDOMIZATION_CYCLE[i % len(FLOOR_RANDOMIZATION_CYCLE)]
+            if (enable_3d_obstacles and randomize_floor)
+            else 'fixed'
+        )
         scen = sample_scenario(
             seed=seed,
             min_dist=min_dist,
@@ -520,6 +561,7 @@ def sample_validation_scenarios(
             max_num_obstacles=max_num_obstacles,
             hard=(i < num_hard),
             enable_3d_obstacles=enable_3d_obstacles,
+            floor_mode=f_mode,
         )
         scen['seed'] = seed
         scenarios.append(scen)

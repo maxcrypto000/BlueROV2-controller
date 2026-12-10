@@ -509,6 +509,7 @@ def run_benchmark(
     plot_path: Optional[str] = 'benchmark_summary.png',
     verbose: bool = False,
     obstacles_3d: bool = False,
+    floor_z_override: Optional[float] = None,
 ):
     """Runs N deterministic episodes using a single EpisodeRunner and outputs report, CSV, and PNG."""
     weights, weight_info = load_model_weights(model_path)
@@ -562,6 +563,7 @@ def run_benchmark(
     try:
         for idx, (seed, scen_mode) in enumerate(tasks, 1):
             scen = sample_scenario(seed=seed, hard=(scen_mode == 'hard'), enable_3d_obstacles=obstacles_3d)
+            eff_floor_z = floor_z_override if floor_z_override is not None else scen.get('floor_z', None)
             res = runner.run_episode(
                 weights=weights,
                 target_pos=scen['target'],
@@ -570,7 +572,7 @@ def run_benchmark(
                 verbose=verbose,
                 box_obstacles=scen.get('boxes', None),
                 box_types=scen.get('box_types', None),
-                floor_z=scen.get('floor_z', None),
+                floor_z=eff_floor_z,
             )
             row = compute_episode_metrics(res=res, scenario=scen, seed=seed, mode=scen_mode)
             rows.append(row)
@@ -625,6 +627,7 @@ def main():
     parser.add_argument("--no-plot", action="store_true", help="Disattiva generazione del grafico PNG")
     parser.add_argument("--verbose", action="store_true", help="Log dettagliato per singolo step")
     parser.add_argument("--obstacles-3d", action="store_true", help="Valuta su scenari 3D unificati (pilastri + box 3D + fondale -3.5m)")
+    parser.add_argument("--floor-z", type=float, default=None, help="Forza quota fondale Z (es. -3.5 o -6.0) anche su scenari solo-pilastri")
     args = parser.parse_args()
 
     effective_mode = "hard" if args.hard else args.mode
@@ -641,6 +644,7 @@ def main():
         plot_path=effective_plot,
         verbose=args.verbose,
         obstacles_3d=args.obstacles_3d,
+        floor_z_override=args.floor_z,
     )
 
 

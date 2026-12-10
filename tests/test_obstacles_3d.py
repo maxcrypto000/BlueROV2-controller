@@ -110,11 +110,44 @@ def test_unified_3d_scenario_generator():
     assert len(val_scens) == 20 and all(sc['is_3d'] for sc in val_scens)
 
 
+def test_floor_domain_randomization():
+    ep = sample_epoch_scenarios(
+        epoch=1, num_samples=8, hard_ratio=0.5, enable_3d_obstacles=True, randomize_floor=True
+    )
+    assert len(ep) == 8
+    modes = [s['floor_mode'] for s in ep]
+    assert modes.count('shallow') == 4, f"Expected 4 shallow, got {modes}"
+    assert modes.count('deep') == 2, f"Expected 2 deep, got {modes}"
+    assert modes.count('none_pillars') == 1 and modes.count('none_3d') == 1, f"Unexpected open modes: {modes}"
+    for s in ep:
+        if s['floor_mode'] == 'shallow':
+            assert s['floor_z'] == DEFAULT_FLOOR_Z
+        elif s['floor_mode'] == 'deep':
+            assert -7.50 <= s['floor_z'] <= -4.50
+            assert 'sill' not in s['box_types'], "Floating sill should never be spawned in deep mode"
+        elif s['floor_mode'] == 'none_3d':
+            assert s['floor_z'] is None
+            assert 'sill' not in s['box_types'], "Floating sill should never be spawned without seafloor"
+            assert len(s['boxes']) >= 1
+        elif s['floor_mode'] == 'none_pillars':
+            assert s['floor_z'] is None
+            assert len(s['boxes']) == 0 and len(s['obstacles']) >= 3
+
+    val = sample_validation_scenarios(
+        num_episodes=20, hard_ratio=0.8, enable_3d_obstacles=True, randomize_floor=True
+    )
+    assert len(val) == 20
+    assert sum(1 for s in val if s['floor_mode'] == 'shallow') == 10
+    assert sum(1 for s in val if s['floor_mode'] == 'deep') == 5
+    assert sum(1 for s in val if s['floor_z'] is None) == 5
+
+
 def main():
     test_point_to_boxes_surface_dist()
     test_elevation_band_discrimination()
     test_occlusion_between_pillar_and_box()
     test_unified_3d_scenario_generator()
+    test_floor_domain_randomization()
     print('[PASS] All 3D OBB obstacle & unified scenario tests passed!')
 
 
