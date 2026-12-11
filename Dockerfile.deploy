@@ -1,0 +1,31 @@
+# ==============================================================================
+# Dockerfile.deploy — Immagine leggera per SOLO DEPLOYMENT (RealEpisodeRunner)
+# ROS 2 Humble ros-base + NumPy + messaggi ROS standard (ZERO Gazebo, ZERO X11,
+# ZERO OpenCV/Matplotlib, ZERO dipendenze di training).
+# ==============================================================================
+
+FROM ros:humble-ros-base
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+ENV ROS_DISTRO=humble
+ENV PYTHONPATH=/app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-numpy \
+    ros-humble-sensor-msgs \
+    ros-humble-geometry-msgs \
+    ros-humble-nav-msgs \
+    ros-humble-visualization-msgs \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Copia solo il runtime del controllore, il modello addestrato e gli esempi
+COPY sviluppo2/ /app/sviluppo2/
+COPY examples/ /app/examples/
+COPY maps/ /app/maps/
+COPY best_model.npy /app/best_model.npy
+
+ENTRYPOINT ["/bin/bash", "-c", "source /opt/ros/humble/setup.bash && exec \"$@\"", "--"]
+CMD ["python3", "examples/bluerov2_sonar_example.py", "--model", "best_model.npy", "--extrude-3d", "--real-hardware"]

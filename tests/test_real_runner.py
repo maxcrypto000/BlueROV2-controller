@@ -16,7 +16,7 @@ if REPO_ROOT not in sys.path:
 
 from sviluppo2.point_cloud import encode_point_cloud_spherical
 from sviluppo2.real_runner import RealEpisodeRunner, save_real_trajectory_csv
-from examples.bluerov2_sonar_example import laserscan_to_body_points
+from examples.bluerov2_sonar_example import laserscan_to_body_points, load_map_file
 
 
 class _DummySensorRunner(RealEpisodeRunner):
@@ -114,6 +114,7 @@ def test_real_runner_observations_and_csv():
 
     # 3. CSV export compatibility
     with tempfile.TemporaryDirectory() as tmpdir:
+        # 3. CSV export compatibility (without and with map obstacles)
         csv_path = os.path.join(tmpdir, 'real_traj.csv')
         traj = np.array([[0.0, 0.0, 0.0, -1.0, 4.0], [0.1, 0.1, 0.0, -1.0, 3.9]])
         cmds = np.array([[0.5, 0.0, 0.0, 0.0], [0.5, 0.0, 0.0, 0.0]])
@@ -121,6 +122,18 @@ def test_real_runner_observations_and_csv():
         loaded = np.genfromtxt(csv_path, delimiter=',', skip_header=1)
         assert loaded.shape == (2, 15)
         assert loaded[0, 14] < -50.0  # hidden placeholder obstacle
+
+        csv_map_path = os.path.join(tmpdir, 'real_traj_map.csv')
+        map_obs = np.array([[2.0, 0.5, -1.5], [3.0, -0.5, -1.5]])
+        save_real_trajectory_csv(csv_map_path, traj, cmds, np.array([4.0, 0.0, -1.0]), obstacles=map_obs)
+        loaded_map = np.genfromtxt(csv_map_path, delimiter=',', skip_header=1)
+        assert loaded_map.shape == (2, 33)  # 5 + 4 + 3 + 6*3 + 3
+        assert np.allclose(loaded_map[0, 12:15], [2.0, 0.5, -1.5])
+
+    # 4. Custom JSON map loader in sonar example
+    m = load_map_file(os.path.join(REPO_ROOT, 'maps', 'percorso_3d_misto.json'))
+    assert m['target'].shape == (3,)
+    assert len(m['obstacles']) == 6 and len(m['boxes']) == 9 and m['floor_z'] == -3.5
 
 
 def main():

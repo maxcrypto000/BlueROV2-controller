@@ -203,7 +203,7 @@ def teleport_boxes(
     slot_pools = {
         'bar': [f'obstacle_box_bar_{i}' for i in range(1, 4)],
         'overhang': [f'obstacle_box_overhang_{i}' for i in range(1, 4)],
-        'sill': [f'obstacle_box_sill_{i}' for i in range(1, 4)],
+        'sill': [f'obstacle_box_sill_{i}' for i in range(1, 11)],
         'wall': [f'obstacle_box_wall_{i}' for i in range(1, 13)],
     }
     used_idx = {k: 0 for k in slot_pools}
@@ -624,10 +624,15 @@ class EpisodeRunner(SensorNode):
         trajectory = []
         commands = []
 
-        # Simulation clock synchronization
+        # Simulation clock synchronization (wait briefly for DDS /clock discovery on first episode)
         clock = self.get_clock()
         use_sim = self.get_parameter('use_sim_time').get_parameter_value().bool_value
-        rclpy.spin_once(self, timeout_sec=0.005)
+        if use_sim and clock.now().nanoseconds == 0:
+            clk_deadline = time.time() + 0.5
+            while time.time() < clk_deadline and rclpy.ok() and clock.now().nanoseconds == 0:
+                rclpy.spin_once(self, timeout_sec=0.01)
+        else:
+            rclpy.spin_once(self, timeout_sec=0.005)
         has_sim_clock = use_sim and (clock.now().nanoseconds > 0)
         sim_start_ns = clock.now().nanoseconds if has_sim_clock else 0
         wall_start = time.time()

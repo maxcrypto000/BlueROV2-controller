@@ -38,9 +38,12 @@ def save_real_trajectory_csv(
     trajectory: np.ndarray,
     commands: np.ndarray,
     target_world: np.ndarray,
+    obstacles: Optional[np.ndarray] = None,
 ) -> None:
     """
     Saves trajectory and thruster commands in a CSV format compatible with `visualize_trajectory.py`.
+    When `obstacles` (N, 3) is provided (e.g. from `--map`), writes numbered pillar columns so
+    `visualize_trajectory.py` renders the real-sensor rollout alongside the map obstacles.
     """
     if len(trajectory) == 0:
         return
@@ -48,10 +51,21 @@ def save_real_trajectory_csv(
     if parent:
         os.makedirs(parent, exist_ok=True)
     target_cols = np.tile(np.asarray(target_world, dtype=np.float64).reshape(1, 3), (len(trajectory), 1))
-    # Hidden placeholder obstacle column so legacy parsers in visualize_trajectory.py skip drawing fake pillars
-    hidden_obs = np.tile(np.array([[100.0, 100.0, -100.0]], dtype=np.float64), (len(trajectory), 1))
-    combined = np.hstack([trajectory, commands, target_cols, hidden_obs])
-    header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs_x,obs_y,obs_z"
+    if obstacles is not None and len(obstacles) > 0:
+        obs_arr = np.asarray(obstacles, dtype=np.float64).reshape(-1, 3)
+        n_obs_slots = max(6, len(obs_arr))
+        padded_obs = np.full((n_obs_slots, 3), -100.0, dtype=np.float64)
+        padded_obs[:len(obs_arr)] = obs_arr
+        obs_cols = np.tile(padded_obs.flatten(), (len(trajectory), 1))
+        legacy_obs = np.tile(padded_obs[0], (len(trajectory), 1))
+        combined = np.hstack([trajectory, commands, target_cols, obs_cols, legacy_obs])
+        obs_hdr = ",".join(f"obs{i}_x,obs{i}_y,obs{i}_z" for i in range(1, n_obs_slots + 1))
+        header = f"time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,{obs_hdr},obs_x,obs_y,obs_z"
+    else:
+        # Hidden placeholder obstacle column so legacy parsers in visualize_trajectory.py skip drawing fake pillars
+        hidden_obs = np.tile(np.array([[100.0, 100.0, -100.0]], dtype=np.float64), (len(trajectory), 1))
+        combined = np.hstack([trajectory, commands, target_cols, hidden_obs])
+        header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs_x,obs_y,obs_z"
     np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
 
 
@@ -220,7 +234,12 @@ class RealEpisodeRunner(SensorNode):
 
         clock = self.get_clock()
         use_sim = self.get_parameter('use_sim_time').get_parameter_value().bool_value
-        rclpy.spin_once(self, timeout_sec=0.005)
+        if use_sim and clock.now().nanoseconds == 0:
+            clk_deadline = time.time() + 0.5
+            while time.time() < clk_deadline and rclpy.ok() and clock.now().nanoseconds == 0:
+                rclpy.spin_once(self, timeout_sec=0.01)
+        else:
+            rclpy.spin_once(self, timeout_sec=0.005)
         has_sim_clock = use_sim and (clock.now().nanoseconds > 0)
         sim_start_ns = clock.now().nanoseconds if has_sim_clock else 0
         wall_start = time.time()

@@ -120,9 +120,9 @@ def generate_world_sdf(
                 ('obstacle_box_overhang_1', 0.45, 3.40, 2.20, '0.70 0.20 0.85 1.0'),
                 ('obstacle_box_overhang_2', 0.45, 3.40, 2.20, '0.70 0.20 0.85 1.0'),
                 ('obstacle_box_overhang_3', 0.45, 3.40, 2.20, '0.70 0.20 0.85 1.0'),
-                ('obstacle_box_sill_1',     0.45, 3.40, 1.95, '0.90 0.72 0.10 1.0'),
-                ('obstacle_box_sill_2',     0.45, 3.40, 1.95, '0.90 0.72 0.10 1.0'),
-                ('obstacle_box_sill_3',     0.45, 3.40, 1.95, '0.90 0.72 0.10 1.0'),
+            ] + [
+                (f'obstacle_box_sill_{i}',  0.45, 3.40, 1.95, '0.90 0.72 0.10 1.0')
+                for i in range(1, 11)
             ] + [
                 (f'obstacle_box_wall_{i}',  0.45, 3.60, 3.80, '0.18 0.52 0.62 0.95')
                 for i in range(1, 13)

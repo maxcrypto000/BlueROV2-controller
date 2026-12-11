@@ -9,8 +9,10 @@ build/
 install/
 log/
 *.npy
+!best_model.npy
 *.csv
 *.png
 *.html
 *.log
+results/
 
