@@ -1,23 +1,17 @@
 # ==============================================================================
 # docker-compose.deploy.yml — Deployment leggero del controllore BlueROV2
 #
-# Due modalità d'uso:
-#   1) Hardware reale / simulatore ROS 2 esterno (ZERO Gazebo):
-#        docker compose -f docker-compose.deploy.yml run --rm controller \
-#          python3 examples/bluerov2_sonar_example.py \
-#          --model best_model.npy --target 3.5 1.5 -1.5 --extrude-3d --real-hardware
+# Solo runtime `RealEpisodeRunner` + `best_model.npy` (`ros:humble-ros-base`,
+# ~1.1 GB, zero Gazebo/X11/OpenCV/Matplotlib).
 #
-#   2) Demo locale con Gazebo GUI + sonar reale (/bluerov2/sonar):
-#        docker compose -f docker-compose.deploy.yml --profile sim up -d sim_gui
-#        docker compose -f docker-compose.deploy.yml run --rm controller \
-#          python3 examples/bluerov2_sonar_example.py \
-#          --model best_model.npy --target 3.5 1.5 -1.5 --extrude-3d --no-reset
+# Uso su hardware reale o sorgente ROS 2 esterna:
+#   docker compose -f docker-compose.deploy.yml build
+#   docker compose -f docker-compose.deploy.yml run --rm controller \
+#     python3 examples/bluerov2_sonar_example.py \
+#     --model best_model.npy --target 3.5 1.5 -1.5 --extrude-3d --real-hardware
 # ==============================================================================
 
 services:
-  # ----------------------------------------------------------------------------
-  # 1. CONTROLLER: Immagine leggera ros-base (solo RealEpisodeRunner + modello)
-  # ----------------------------------------------------------------------------
   controller:
     build:
       context: .
@@ -44,33 +38,3 @@ services:
       --target ${TARGET_X:-3.5} ${TARGET_Y:-1.5} ${TARGET_Z:--1.5}
       --extrude-3d
       --real-hardware
-
-  # ----------------------------------------------------------------------------
-  # 2. SIM_GUI (OPZIONALE, --profile sim): Gazebo GUI con sonar Ping360 attivo
-  #    Utile solo per provare il deployment in simulazione; non parte di default.
-  # ----------------------------------------------------------------------------
-  sim_gui:
-    profiles: ["sim"]
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: bluerov2_sviluppo2:latest
-    container_name: bluerov2_deploy_sim_gui
-    network_mode: host
-    ipc: host
-    init: true
-    devices:
-      - /dev/dri:/dev/dri
-    environment:
-      - DISPLAY=${DISPLAY:-:10}
-      - XAUTHORITY=/root/.Xauthority
-      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
-      - ROS_LOCALHOST_ONLY=${ROS_LOCALHOST_ONLY:-1}
-      - IGN_IP=127.0.0.1
-      - PYTHONUNBUFFERED=1
-    volumes:
-      - ./:/ros2_ws/src/sviluppo2
-      - /tmp/.X11-unix:/tmp/.X11-unix:rw
-      - /home/max/.Xauthority:/root/.Xauthority:ro
-    working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=false sensors:=true obstacle:=true

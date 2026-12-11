@@ -37,17 +37,17 @@ docker compose -f docker-compose.deploy.yml run --rm controller \
 ---
 
 ## 3. Prova rapida in Gazebo GUI con sensore reale + `--map`
-Se vuoi testare `bluerov2_sonar_example.py` in simulazione con il sonar Ping360 (`gpu_ray`) e una mappa JSON personalizzata:
+Se vuoi testare `bluerov2_sonar_example.py` in simulazione con il sonar Ping360 (`gpu_ray`) e una mappa JSON personalizzata, avvia `simulation_gui` dal `docker-compose.yml` principale:
 
-1. Avvia la GUI con sensori attivi (`--profile sim`):
+1. Avvia la GUI con sensori attivi:
 ```bash
-docker compose -f docker-compose.deploy.yml --profile sim up -d sim_gui
+docker compose up -d simulation_gui
 ```
-2. Esegui l'esempio su una mappa (es. `maps/long_forest_18m.json` — ricorda di avviare `sim_gui` con `num_pillars:=16` se la mappa ha più di `6` pilastri!):
+2. Esegui l'esempio su una mappa (ricorda di avviare `open_ocean.launch.py` con `num_pillars:=16` se la mappa ha più di `6` pilastri!):
 ```bash
-docker exec -it bluerov2_deploy_sim_gui bash -c \
+docker exec -it bluerov2_sim_gui bash -c \
   'source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && \
    PYTHONPATH=/ros2_ws/src/sviluppo2:$PYTHONPATH \
    python3 examples/bluerov2_sonar_example.py --model best_model.npy --map maps/percorso_3d_misto.json --extrude-3d --save-csv eval_trajectory.csv'
 ```
-*(Nota: su Gazebo, `--map` usa il servizio `/world/ocean/set_pose` per teletrasportare gli ostacoli e il ROV; per quello si esegue dentro `sim_gui` oppure passando `--no-reset` dal container `controller` leggero.)*
+*(Per usare invece il container `controller` leggero contro Gazebo GUI già acceso, lancia `docker compose -f docker-compose.deploy.yml run --rm controller python3 examples/bluerov2_sonar_example.py --model best_model.npy --target 3.5 1.5 -1.5 --extrude-3d --no-reset`.)*
