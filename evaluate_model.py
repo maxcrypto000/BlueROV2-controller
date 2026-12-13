@@ -5,16 +5,16 @@ Loads 'best_model.npy' and executes a closed-loop rollout towards target [3.5, 1
 """
 
 import argparse
-import json
 import os
-import subprocess
 import sys
 import time
 from typing import Any, Dict, Optional
 import numpy as np
 import rclpy
-from sviluppo2.environment import get_arena_configs, sample_scenario
+from sviluppo2.environment import get_arena_configs, load_map_file, sample_scenario
 from sviluppo2.episode_runner import EpisodeRunner
+from sviluppo2.neural_network import load_policy_weights
+from sviluppo2.real_runner import save_trajectory_csv
 
 
 def resolve_arena_config(arena_idx: int = 0) -> Dict[str, Any]:
@@ -44,47 +44,6 @@ def resolve_arena_config(arena_idx: int = 0) -> Dict[str, Any]:
     return get_arena_configs(1)[0]
 
 
-def resolve_model_architecture(param_count: int):
-    """Returns the standard 3D synthetic policy topology (80 -> 32 -> 4, 2,724 params)."""
-    return 80, 32, True
-
-
-def load_custom_map(map_path: str) -> Dict[str, Any]:
-    """
-    Loads a custom JSON scenario map with keys:
-      - 'target': [x, y, z]
-      - 'obstacles': [[x, y, z], ...]  (z defaults to -1.5 if only [x, y] is provided)
-      - 'duration' (optional): max rollout duration in seconds
-    """
-    if not os.path.exists(map_path):
-        print(f"[ERRORE] File mappa non trovato: {map_path}")
-        sys.exit(1)
-    with open(map_path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    if 'target' not in data or 'obstacles' not in data:
-        print(f"[ERRORE] La mappa '{map_path}' deve contenere le chiavi 'target' e 'obstacles'.")
-        sys.exit(1)
-
-    target = np.asarray(data['target'], dtype=np.float64).reshape(3)
-    raw_obs = data['obstacles']
-    obs_rows = []
-    for item in raw_obs:
-        if len(item) == 2:
-            obs_rows.append([float(item[0]), float(item[1]), -1.5])
-        elif len(item) >= 3:
-            obs_rows.append([float(item[0]), float(item[1]), float(item[2])])
-    obstacles = np.asarray(obs_rows, dtype=np.float64) if obs_rows else np.empty((0, 3), dtype=np.float64)
-    return {
-        'name': str(data.get('name', os.path.basename(map_path))),
-        'target': target,
-        'obstacles': obstacles,
-        'boxes': np.asarray(data['boxes'], dtype=np.float64).reshape(-1, 7) if data.get('boxes') else np.empty((0, 7), dtype=np.float64),
-        'box_types': list(data.get('box_types', [])),
-        'floor_z': float(data['floor_z']) if data.get('floor_z') is not None else None,
-        'duration': float(data['duration']) if 'duration' in data else None,
-    }
-
-
 def evaluate(
     model_path: str = "best_model.npy",
     duration: float = 25.0,
@@ -106,23 +65,20 @@ def evaluate(
             sys.exit(1)
 
     print(f"\n[MODEL] Caricamento pesi da: {model_path}")
-    raw = np.load(model_path, allow_pickle=True)
-    if raw.ndim == 0 and isinstance(raw.item(), dict) and 'best_theta' in raw.item():
-        weights = raw.item()['best_theta']
-        fit = raw.item().get('best_fitness', 'N/A')
-        gen = raw.item().get('generation', 'N/A')
-        print(f"        Checkpoint: Generazione {gen}, Fitness: {fit}")
-    else:
-        weights = raw
-    print(f"        Pesi caricati con successo: {weights.shape[0]:,} parametri\n")
+    weights, weight_info = load_policy_weights(model_path, return_info=True)
+    print(f"        {weight_info}: {weights.shape[0]:,} parametri\n")
 
-    custom_map = load_custom_map(map_path) if map_path else None
+    try:
+        custom_map = load_map_file(map_path) if map_path else None
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[ERRORE] {exc}")
+        sys.exit(1)
     if custom_map is not None and custom_map['duration'] is not None and duration == 25.0:
         duration = custom_map['duration']
 
     rclpy.init()
     arena_cfg = resolve_arena_config(arena_idx)
-    input_size, hidden_size, _ = resolve_model_architecture(int(weights.shape[0]))
+    input_size, hidden_size = 80, 32
     teleport_obs = (arena_cfg['namespace'] == 'bluerov2')
     effective_max_pillars = max(int(max_pillars), len(custom_map['obstacles']) if custom_map is not None else 6)
     print(
@@ -245,39 +201,20 @@ def evaluate(
 
         # Salvataggio dati traiettoria per visualizzazione 3D
         if 'trajectory' in res and len(res['trajectory']) > 0:
-            traj = res['trajectory']
-            cmds = res['commands']
-            target_cols = np.tile(target, (len(traj), 1))
-
-            # Matrice pilastri (almeno 6 colonne per retrocompatibilita', espandibile a N pilastri)
-            n_obs_slots = max(6, len(obstacles))
-            padded_obs = np.full((n_obs_slots, 3), -100.0, dtype=np.float64)
-            if len(obstacles) > 0:
-                padded_obs[:len(obstacles)] = obstacles
-            obs_cols = np.tile(padded_obs.flatten(), (len(traj), 1))
-            legacy_obs = np.tile(padded_obs[0], (len(traj), 1))
-
-            combined = np.hstack([traj, cmds, target_cols, obs_cols, legacy_obs])
             csv_path = "eval_trajectory.csv"
-            obs_hdr = ",".join(f"obs{i}_x,obs{i}_y,obs{i}_z" for i in range(1, n_obs_slots + 1))
-            header = f"time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,{obs_hdr},obs_x,obs_y,obs_z"
-            np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
-            # Save optional 3D box & seafloor metadata for visualize_trajectory.py
-            scene_3d_path = "eval_scene_3d.json"
-            if len(boxes) > 0 or floor_z is not None:
-                with open(scene_3d_path, 'w', encoding='utf-8') as f3d:
-                    json.dump(
-                        {'boxes': boxes.tolist(), 'box_types': box_types, 'floor_z': floor_z},
-                        f3d,
-                        indent=2,
-                    )
-            elif os.path.exists(scene_3d_path):
-                os.remove(scene_3d_path)
-            print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(combined)} step)")
-            print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py")
-            if os.path.exists("make_html.py"):
-                subprocess.run([sys.executable, "make_html.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                print(f"[SIMULATORE] File 3D aggiornato: bluerov2_3d_viewer.html (apribile in browser)\n")
+            save_trajectory_csv(
+                csv_path,
+                res['trajectory'],
+                res['commands'],
+                target,
+                obstacles=obstacles,
+                boxes=boxes,
+                box_types=box_types,
+                floor_z=floor_z,
+                scene_3d_path="eval_scene_3d.json",
+            )
+            print(f"[TRAJECTORY] Dati di volo salvati in: {csv_path} ({len(res['trajectory'])} step)")
+            print(f"[VISUALIZE]  Per visualizzare il grafico 3D: python3 visualize_trajectory.py\n")
 
     finally:
         runner.motion.stop()

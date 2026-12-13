@@ -17,6 +17,8 @@ Environment and Target Sampling Utilities for BlueROV2 Monte Carlo Training.
 - Common Random Numbers (CRN) deterministic generation per epoch
 """
 
+import json
+import os
 from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
 from sviluppo2.point_cloud import DEFAULT_FLOOR_Z, point_to_boxes_surface_dist
@@ -566,3 +568,44 @@ def sample_validation_scenarios(
         scen['seed'] = seed
         scenarios.append(scen)
     return scenarios
+
+
+def load_map_file(map_path: str) -> Dict[str, Any]:
+    """
+    Loads a custom JSON scenario map with keys:
+      - 'target': [x, y, z]
+      - 'obstacles': [[x, y, z], ...] (z defaults to -1.5 if only [x, y] is provided)
+      - 'boxes' (optional): [[cx, cy, cz, sx, sy, sz, yaw], ...]
+      - 'box_types' (optional): ['bar' | 'overhang' | 'sill' | 'wall', ...]
+      - 'floor_z' (optional): float or null
+      - 'duration' (optional): max rollout duration in seconds
+    """
+    if not os.path.exists(map_path):
+        raise FileNotFoundError(f"Map file not found: {map_path}")
+    with open(map_path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    if 'target' not in data or 'obstacles' not in data:
+        raise ValueError(f"Map '{map_path}' must contain 'target' and 'obstacles' keys.")
+
+    target = np.asarray(data['target'], dtype=np.float64).reshape(3)
+    obs_rows = []
+    for item in data['obstacles']:
+        if len(item) == 2:
+            obs_rows.append([float(item[0]), float(item[1]), -1.5])
+        elif len(item) >= 3:
+            obs_rows.append([float(item[0]), float(item[1]), float(item[2])])
+    obstacles = np.asarray(obs_rows, dtype=np.float64) if obs_rows else np.empty((0, 3), dtype=np.float64)
+    boxes = (
+        np.asarray(data['boxes'], dtype=np.float64).reshape(-1, 7)
+        if data.get('boxes')
+        else np.empty((0, 7), dtype=np.float64)
+    )
+    return {
+        'name': str(data.get('name', os.path.basename(map_path))),
+        'target': target,
+        'obstacles': obstacles,
+        'boxes': boxes,
+        'box_types': list(data.get('box_types', [])),
+        'floor_z': float(data['floor_z']) if data.get('floor_z') is not None else None,
+        'duration': float(data['duration']) if 'duration' in data else None,
+    }

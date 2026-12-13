@@ -14,27 +14,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 
-
-def quat_to_rot_matrix(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
-    """Converts a quaternion (qx, qy, qz, qw) into a 3x3 rotation matrix R (body -> world)."""
-    r00 = 1.0 - 2.0 * (qy * qy + qz * qz)
-    r01 = 2.0 * (qx * qy - qz * qw)
-    r02 = 2.0 * (qx * qz + qy * qw)
-
-    r10 = 2.0 * (qx * qy + qz * qw)
-    r11 = 1.0 - 2.0 * (qx * qx + qz * qz)
-    r12 = 2.0 * (qy * qz - qx * qw)
-
-    r20 = 2.0 * (qx * qz - qy * qw)
-    r21 = 2.0 * (qy * qz + qx * qw)
-    r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
-
-    return np.array(
-        [[r00, r01, r02],
-         [r10, r11, r12],
-         [r20, r21, r22]],
-        dtype=np.float64,
-    )
+from sviluppo2.point_cloud import quat_to_rot_matrix
 
 
 def build_nav_observation(

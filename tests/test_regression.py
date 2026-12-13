@@ -35,17 +35,16 @@ from sviluppo2.environment import (
     sample_validation_scenarios,
 )
 from sviluppo2.episode_runner import compute_fitness_metrics
-from sviluppo2.evolution import EvolutionStrategy, compute_centered_ranks
+from sviluppo2.evolution import EvolutionStrategy
 from sviluppo2.neural_network import NeuralNetwork
 from sviluppo2.point_cloud import compute_synthetic_spherical_obs
 from sviluppo2.sensor_node import build_nav_observation
-from evaluate_model import resolve_model_architecture
 
 
 DEFAULT_BASELINE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "golden_baseline.npz"
 )
-DEFAULT_MODEL_PATH = os.path.join(REPO_ROOT, "best_model_v4_80.npy")
+DEFAULT_MODEL_PATH = os.path.join(REPO_ROOT, "best_model.npy")
 
 
 def _load_open_ocean_module():
@@ -134,30 +133,12 @@ def compute_snapshot(model_path: str) -> dict:
         [compute_fitness_metrics(**kw)["total_fitness"] for kw in fitness_cases], dtype=np.float64
     )
 
-    # 4. EvolutionStrategy deterministic updates (SGD+Z-score AND Adam+Rank) + checkpoint round-trip
+    # 4. EvolutionStrategy deterministic updates (SGD + Z-score) + checkpoint round-trip
     es_sgd = EvolutionStrategy(
         param_count=2724,
         population_size=16,
         alpha=0.015,
         sigma=0.06,
-        alpha_decay=1.0,
-        sigma_decay=1.0,
-        optimizer="sgd",
-        fitness_shaping="zscore",
-        weight_decay=0.0,
-        initial_theta=weights.copy(),
-        seed=42,
-    )
-    es_adam = EvolutionStrategy(
-        param_count=2724,
-        population_size=16,
-        alpha=0.02,
-        sigma=0.05,
-        alpha_decay=0.98,
-        sigma_decay=0.97,
-        optimizer="adam",
-        fitness_shaping="rank",
-        weight_decay=0.005,
         initial_theta=weights.copy(),
         seed=42,
     )
@@ -172,30 +153,19 @@ def compute_snapshot(model_path: str) -> dict:
         fits_s = np.array([float(np.dot(c, target_dir) * 500.0 - 0.1 * np.dot(c, c)) for c in cands_s])
         es_sgd.tell(fits_s, eps_s)
 
-        cands_a, eps_a = es_adam.ask()
-        fits_a = np.array([float(np.dot(c, target_dir) * 500.0 - 0.1 * np.dot(c, c)) for c in cands_a])
-        es_adam.tell(fits_a, eps_a)
-
-    # Verify checkpoint save/load round-trip on both optimizers
+    # Verify checkpoint save/load round-trip
     with tempfile.TemporaryDirectory() as tmpdir:
-        ckpt_path = os.path.join(tmpdir, "ckpt_adam.npy")
-        es_adam.save_checkpoint(ckpt_path)
-        es_adam_reloaded = EvolutionStrategy(
-            param_count=2724, population_size=16, optimizer="adam", fitness_shaping="rank", seed=42
-        )
-        es_adam_reloaded.load_checkpoint(ckpt_path)
-        assert np.array_equal(es_adam.theta, es_adam_reloaded.theta)
-        assert np.array_equal(es_adam.m, es_adam_reloaded.m)
-        assert np.array_equal(es_adam.v, es_adam_reloaded.v)
-        assert es_adam.adam_t == es_adam_reloaded.adam_t
-        assert es_adam.generation == es_adam_reloaded.generation
+        ckpt_path = os.path.join(tmpdir, "ckpt_sgd.npy")
+        es_sgd.save_checkpoint(ckpt_path)
+        es_reloaded = EvolutionStrategy(param_count=2724, population_size=16, seed=42)
+        es_reloaded.load_checkpoint(ckpt_path)
+        assert np.array_equal(es_sgd.theta, es_reloaded.theta)
+        assert np.array_equal(es_sgd.best_theta, es_reloaded.best_theta)
+        assert es_sgd.generation == es_reloaded.generation
 
-    ranks_check = compute_centered_ranks(np.array([10.0, 20.0, 20.0, -5.0, 100.0]))
-
-    # 5. Structural checks on arena configs, model auto-detection, and SDF generation
+    # 5. Structural checks on arena configs and SDF generation
     assert len(get_arena_configs(1)) == 1
     assert len(get_arena_configs(4)) == 4
-    assert resolve_model_architecture(2724) == (80, 32, True)
 
     mod = _load_open_ocean_module()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -231,10 +201,6 @@ def compute_snapshot(model_path: str) -> dict:
         "fitness_totals": fitness_totals,
         "es_sgd_theta": es_sgd.theta,
         "es_sgd_best_theta": es_sgd.best_theta,
-        "es_adam_theta": es_adam.theta,
-        "es_adam_m": es_adam.m,
-        "es_adam_v": es_adam.v,
-        "ranks_check": ranks_check,
     }
 
 

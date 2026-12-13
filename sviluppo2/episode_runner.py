@@ -508,10 +508,6 @@ class EpisodeRunner(SensorNode):
         self.linear_vel_body = np.zeros(3, dtype=np.float64)
         self.angular_vel_z = 0.0
 
-    def compute_fitness(self, **kwargs) -> Dict[str, Any]:
-        """Delegates to the shared compute_fitness_metrics helper."""
-        return compute_fitness_metrics(**kwargs)
-
     def run_episode(
         self,
         weights: Optional[np.ndarray] = None,
@@ -795,7 +791,7 @@ class EpisodeRunner(SensorNode):
                 f'<<< EPISODE COMPLETE: {step} steps ({sim_elapsed:.1f}s sim) in {wall_elapsed:.2f}s real ({speedup:.1f}x)'
             )
 
-        fitness_dict = self.compute_fitness(
+        fitness_dict = compute_fitness_metrics(
             initial_dist=initial_dist,
             final_dist=final_dist,
             reached_target=reached_target,

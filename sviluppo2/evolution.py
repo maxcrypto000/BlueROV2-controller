@@ -4,7 +4,7 @@ OpenAI Evolution Strategy (ES) training pipeline for BlueROV2 3D obstacle avoida
 
 Features:
   - Antithetic sampling with Common Random Numbers (CRN) across Monte Carlo scenarios
-  - Configurable optimizer (SGD / Adam), fitness shaping (Z-score / Centered Ranks), L2 decay
+  - SGD natural-gradient update with Z-score fitness normalization
   - Fixed validation set evaluated on the central policy (es.theta) at the end of every epoch
   - Optional synthetic sensor range noise and point dropout for domain randomization
 """
@@ -14,60 +14,24 @@ import csv
 from datetime import datetime
 import os
 import shutil
-import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from sviluppo2.environment import sample_epoch_scenarios, sample_validation_scenarios
 
 
-def compute_centered_ranks(x: np.ndarray) -> np.ndarray:
-    """
-    Maps raw fitness values to centered ranks in [-0.5, +0.5] (Salimans et al., 2017),
-    using average-rank tie handling so equal fitnesses receive identical ranks.
-    """
-    x = np.asarray(x, dtype=np.float64)
-    n = len(x)
-    if n <= 1 or float(np.ptp(x)) < 1e-12:
-        return np.zeros(n, dtype=np.float64)
-
-    order = np.argsort(x)
-    sorted_x = x[order]
-    ranks = np.empty(n, dtype=np.float64)
-    i = 0
-    while i < n:
-        j = i
-        while j + 1 < n and sorted_x[j + 1] == sorted_x[i]:
-            j += 1
-        avg_rank = 0.5 * (i + j)
-        ranks[order[i : j + 1]] = avg_rank
-        i = j + 1
-    return (ranks / (n - 1)) - 0.5
-
-
 class EvolutionStrategy:
     """
     OpenAI Evolution Strategy (Salimans et al., 2017) with antithetic sampling,
-    centered rank fitness shaping, Adam optimizer, and L2 weight decay.
+    Z-score fitness normalization, and SGD master-genome updates.
     """
 
     def __init__(
         self,
         param_count: int,
         population_size: int = 20,
-        alpha: float = 0.02,
-        sigma: float = 0.05,
-        alpha_decay: float = 1.0,
-        sigma_decay: float = 1.0,
-        min_sigma: float = 0.02,
-        decay_start_epoch: int = 1,
-        antithetic: bool = True,
-        optimizer: str = 'adam',
-        fitness_shaping: str = 'rank',
-        weight_decay: float = 0.005,
-        adam_beta1: float = 0.9,
-        adam_beta2: float = 0.999,
-        adam_eps: float = 1e-8,
+        alpha: float = 0.015,
+        sigma: float = 0.06,
         initial_theta: Optional[np.ndarray] = None,
         seed: Optional[int] = None,
     ):
@@ -75,22 +39,6 @@ class EvolutionStrategy:
         self.population_size = max(4, population_size if population_size % 2 == 0 else population_size + 1)
         self.alpha = float(alpha)
         self.sigma = float(sigma)
-        self.alpha_decay = float(alpha_decay)
-        self.sigma_decay = float(sigma_decay)
-        self.min_sigma = float(min_sigma)
-        self.decay_start_epoch = max(1, int(decay_start_epoch))
-        self.antithetic = antithetic
-        self.optimizer = str(optimizer).lower()
-        self.fitness_shaping = str(fitness_shaping).lower()
-        self.weight_decay = max(0.0, float(weight_decay))
-        self.adam_beta1 = float(adam_beta1)
-        self.adam_beta2 = float(adam_beta2)
-        self.adam_eps = float(adam_eps)
-
-        if self.optimizer not in ('adam', 'sgd'):
-            raise ValueError(f"Unsupported optimizer '{self.optimizer}'; expected 'adam' or 'sgd'")
-        if self.fitness_shaping not in ('rank', 'zscore'):
-            raise ValueError(f"Unsupported fitness_shaping '{self.fitness_shaping}'; expected 'rank' or 'zscore'")
 
         self.rng = np.random.RandomState(seed)
 
@@ -98,11 +46,6 @@ class EvolutionStrategy:
             self.theta = initial_theta.astype(np.float64).copy()
         else:
             self.theta = self.rng.randn(param_count).astype(np.float64) * 0.05
-
-        # Adam first/second moment buffers
-        self.m = np.zeros(param_count, dtype=np.float64)
-        self.v = np.zeros(param_count, dtype=np.float64)
-        self.adam_t = 0
 
         self.best_fitness = -np.inf
         self.best_theta = self.theta.copy()
@@ -112,38 +55,25 @@ class EvolutionStrategy:
         self.generation = 0
 
     def ask(self) -> Tuple[List[np.ndarray], np.ndarray]:
-        """
-        Generates a population of candidate genomes.
-        """
-        if self.antithetic:
-            half = self.population_size // 2
-            eps_half = self.rng.randn(half, self.param_count).astype(np.float64)
-            epsilons = np.empty((half * 2, self.param_count), dtype=np.float64)
-            epsilons[0::2] = eps_half
-            epsilons[1::2] = -eps_half
-        else:
-            epsilons = self.rng.randn(self.population_size, self.param_count).astype(np.float64)
+        """Generates an antithetic population of candidate genomes (theta +/- sigma * eps)."""
+        half = self.population_size // 2
+        eps_half = self.rng.randn(half, self.param_count).astype(np.float64)
+        epsilons = np.empty((half * 2, self.param_count), dtype=np.float64)
+        epsilons[0::2] = eps_half
+        epsilons[1::2] = -eps_half
 
         candidates = [self.theta + (self.sigma * epsilons[i]) for i in range(len(epsilons))]
         return candidates, epsilons
 
     def tell(self, fitnesses: np.ndarray, epsilons: np.ndarray) -> Dict[str, float]:
-        """
-        Updates master genome using shaped-fitness ES gradient estimate + L2 weight decay
-        via Adam (default) or SGD.
-        """
+        """Updates master genome using Z-score normalized ES gradient estimate via SGD."""
         fitnesses = np.asarray(fitnesses, dtype=np.float64)
         num_candidates = len(fitnesses)
 
         mean_fit = float(np.mean(fitnesses))
         std_fit = float(np.std(fitnesses))
-
-        # 1. Fitness shaping (centered ranks in [-0.5, +0.5] or legacy Z-score)
-        if self.fitness_shaping == 'rank':
-            shaped_fitness = compute_centered_ranks(fitnesses)
-        else:
-            safe_std = std_fit if std_fit >= 1e-6 else 1e-6
-            shaped_fitness = (fitnesses - mean_fit) / safe_std
+        safe_std = std_fit if std_fit >= 1e-6 else 1e-6
+        shaped_fitness = (fitnesses - mean_fit) / safe_std
 
         # Record best individual before update
         epoch_best_idx = int(np.argmax(fitnesses))
@@ -154,29 +84,10 @@ class EvolutionStrategy:
             self.best_fitness = epoch_best_fit
             self.best_theta = (self.theta + self.sigma * epsilons[epoch_best_idx]).copy()
 
-        # 2. Ascent gradient estimate + L2 weight decay (Salimans et al., 2017)
+        # Ascent gradient estimate + SGD step
         grad = np.dot(shaped_fitness, epsilons) / (num_candidates * self.sigma)
-        if self.weight_decay > 0.0:
-            grad = grad - (self.weight_decay * self.theta)
-
-        # 3. Master genome update (Adam or SGD)
-        if self.optimizer == 'adam':
-            self.adam_t += 1
-            self.m = self.adam_beta1 * self.m + (1.0 - self.adam_beta1) * grad
-            self.v = self.adam_beta2 * self.v + (1.0 - self.adam_beta2) * (grad ** 2)
-            m_hat = self.m / (1.0 - (self.adam_beta1 ** self.adam_t))
-            v_hat = self.v / (1.0 - (self.adam_beta2 ** self.adam_t))
-            step = self.alpha * m_hat / (np.sqrt(v_hat) + self.adam_eps)
-        else:
-            step = self.alpha * grad
-
-        self.theta += step
-
-        # Parameter annealing (constant if decay=1.0, or deferred until decay_start_epoch)
+        self.theta += self.alpha * grad
         self.generation += 1
-        if (self.generation + 1) >= self.decay_start_epoch:
-            self.sigma = max(self.min_sigma, self.sigma * self.sigma_decay)
-            self.alpha *= self.alpha_decay
 
         return {
             'epoch': self.generation,
@@ -201,12 +112,6 @@ class EvolutionStrategy:
             'generation': self.generation,
             'alpha': self.alpha,
             'sigma': self.sigma,
-            'm': self.m,
-            'v': self.v,
-            'adam_t': self.adam_t,
-            'optimizer': self.optimizer,
-            'fitness_shaping': self.fitness_shaping,
-            'weight_decay': self.weight_decay,
         })
 
     def load_checkpoint(self, path: str):
@@ -222,19 +127,8 @@ class EvolutionStrategy:
             self.generation = int(data.get('generation', 0))
             self.alpha = float(data.get('alpha', self.alpha))
             self.sigma = float(data.get('sigma', self.sigma))
-
-            saved_m = data.get('m', None)
-            saved_v = data.get('v', None)
-            if saved_m is not None and saved_v is not None and len(saved_m) == self.param_count:
-                self.m = np.asarray(saved_m, dtype=np.float64).copy()
-                self.v = np.asarray(saved_v, dtype=np.float64).copy()
-                self.adam_t = int(data.get('adam_t', 0))
-            else:
-                self.m = np.zeros(self.param_count, dtype=np.float64)
-                self.v = np.zeros(self.param_count, dtype=np.float64)
-                self.adam_t = 0
         else:
-            # Raw weights array (e.g. best_model.npy)
+            # Raw weights array (e.g. best_model_stage1_3d.npy)
             weights = raw.astype(np.float64)
             if weights.shape[0] != self.param_count:
                 raise ValueError(f"Weight count mismatch in {path}: expected {self.param_count}, got {weights.shape[0]}")
@@ -244,9 +138,6 @@ class EvolutionStrategy:
             self.best_val_success_rate = -1.0
             self.best_val_fitness = -np.inf
             self.best_val_theta = weights.copy()
-            self.m = np.zeros(self.param_count, dtype=np.float64)
-            self.v = np.zeros(self.param_count, dtype=np.float64)
-            self.adam_t = 0
             self.generation = 0
 
 
@@ -275,15 +166,15 @@ def evaluate_validation_set(
     """
     val_t0 = time.time()
     num_arenas = getattr(runner, 'num_arenas', 1)
-    use_parallel = hasattr(runner, 'run_scenarios_batch') and num_arenas > 1
+    use_parallel = hasattr(runner, 'run_batch') and num_arenas > 1
 
     results: List[Dict[str, Any]] = []
     if use_parallel:
         for start in range(0, len(val_scenarios), num_arenas):
             batch = val_scenarios[start : start + num_arenas]
-            batch_res = runner.run_scenarios_batch(
+            batch_res = runner.run_batch(
                 weights=weights,
-                scenarios_list=batch,
+                scenarios=batch,
                 max_duration=duration,
                 energy_weight=energy_weight,
                 jerk_weight=jerk_weight,
@@ -399,8 +290,8 @@ def _print_training_banner(
     print(f"  * Perception Mode:    {perception_str}")
     print(f"  * Genome Parameters:  {es.param_count:,} weights & biases")
     print(f"  * Population Size:    {es.population_size} candidates per epoch")
-    print(f"  * Optimizer/Shaping:  {es.optimizer.upper()} (beta1={es.adam_beta1}, beta2={es.adam_beta2}) | Shaping={es.fitness_shaping.upper()} | L2={es.weight_decay}")
-    print(f"  * ES Schedule:        Alpha={es.alpha:.4f} (decay={es.alpha_decay}), Sigma={es.sigma:.4f} (decay={es.sigma_decay}, min={es.min_sigma}, start_ep={es.decay_start_epoch})")
+    print(f"  * Optimizer/Shaping:  SGD | Shaping=ZSCORE (antithetic)")
+    print(f"  * ES Hyperparams:     Alpha={es.alpha:.4f}, Sigma={es.sigma:.4f}")
     print(f"  * Parallel Arenas:    {num_arenas} arena(s) | Max Duration: {config['duration']:.1f}s")
     print(f"  * Monte Carlo:        {config['mc_samples']} random target scenarios per candidate (CRN)")
     print(f"  * Validation Set:     {val_info_str}")
@@ -418,17 +309,8 @@ def train_es(
     runner,
     num_epochs: int = 30,
     population_size: int = 20,
-    alpha: float = 0.02,
-    sigma: float = 0.05,
-    alpha_decay: float = 1.0,
-    sigma_decay: float = 1.0,
-    min_sigma: float = 0.02,
-    decay_start_epoch: int = 1,
-    optimizer: str = 'adam',
-    fitness_shaping: str = 'rank',
-    weight_decay: float = 0.005,
-    adam_beta1: float = 0.9,
-    adam_beta2: float = 0.999,
+    alpha: float = 0.015,
+    sigma: float = 0.06,
     duration: float = 15.0,
     mc_samples: int = 3,
     base_seed: int = 42,
@@ -440,10 +322,10 @@ def train_es(
     val_episodes: int = 20,
     val_seed: int = 5000,
     val_hard_ratio: float = 0.80,
-    sensor_noise_std: float = 0.02,
-    sensor_dropout_prob: float = 0.03,
-    energy_weight: float = 0.005,
-    jerk_weight: float = 0.0,
+    sensor_noise_std: float = 0.0,
+    sensor_dropout_prob: float = 0.0,
+    energy_weight: float = 0.1,
+    jerk_weight: float = 1.5,
     enable_3d_obstacles: bool = False,
     randomize_floor: bool = False,
     max_dist: float = 5.0,
@@ -456,16 +338,6 @@ def train_es(
         population_size=population_size,
         alpha=alpha,
         sigma=sigma,
-        alpha_decay=alpha_decay,
-        sigma_decay=sigma_decay,
-        min_sigma=min_sigma,
-        decay_start_epoch=decay_start_epoch,
-        antithetic=True,
-        optimizer=optimizer,
-        fitness_shaping=fitness_shaping,
-        weight_decay=weight_decay,
-        adam_beta1=adam_beta1,
-        adam_beta2=adam_beta2,
         initial_theta=initial_theta,
     )
 
@@ -517,7 +389,7 @@ def train_es(
             'checkpoint_save_path': checkpoint_save_path,
         },
     )
-
+    #start or resume the csv logging
     csv_mode = 'a' if (start_epoch > 1 and os.path.exists(csv_log_path)) else 'w'
     if csv_mode == 'w':
         backup_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -572,27 +444,19 @@ def train_es(
         if is_multi:
             fitness_matrix = np.zeros((len(candidates), len(epoch_scenarios)), dtype=np.float64)
             for s_idx, scen in enumerate(epoch_scenarios):
-                # Teleport obstacles once across all arenas for this scenario
-                runner.setup_scenario_all_arenas(scen['target'], scen['obstacles'])
                 scen_tag = f" [{'HARD' if scen.get('hard', False) else 'STD'}]" if hard_ratio > 0.0 else ""
 
                 for b_start in range(0, len(candidates), num_arenas):
                     batch_end = min(b_start + num_arenas, len(candidates))
-                    #run the episodes at the same time
                     batch_res = runner.run_batch(
-                        weights_list=candidates[b_start:batch_end],
-                        target_pos=scen['target'],
-                        obstacle_positions=scen['obstacles'],
+                        weights=candidates[b_start:batch_end],
+                        scenarios=scen,
                         max_duration=duration,
-                        teleport_pillars=False,
-                        verbose=False,
                         sensor_noise_std=sensor_noise_std,
                         sensor_dropout_prob=sensor_dropout_prob,
                         rng=es.rng,
                         energy_weight=energy_weight,
                         jerk_weight=jerk_weight,
-                        box_obstacles=scen.get('boxes', None),
-                        floor_z=scen.get('floor_z', None),
                     )
                     batch_fits = [r['total_fitness'] for r in batch_res]
                     for k, fit_val in enumerate(batch_fits):
@@ -752,19 +616,10 @@ def main():
     parser.add_argument("--pop-size", type=int, default=24, help="Population size per generation (default 24)")
     parser.add_argument("--mc-samples", type=int, default=2, help="Number of Monte Carlo target scenarios per candidate (default 2)")
     parser.add_argument("--seed", type=int, default=42, help="Base random seed for Monte Carlo generation (default 42)")
-    parser.add_argument("--alpha", type=float, default=0.02, help="Learning rate (default 0.02)")
-    parser.add_argument("--sigma", type=float, default=0.05, help="Exploration noise scale (default 0.05)")
-    parser.add_argument("--alpha-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for alpha (default 1.0)")
-    parser.add_argument("--sigma-decay", type=float, default=1.0, help="Per-epoch multiplicative decay for sigma (default 1.0)")
-    parser.add_argument("--min-sigma", type=float, default=0.02, help="Minimum floor for sigma during annealing (default 0.02)")
-    parser.add_argument("--decay-start-epoch", type=int, default=1, help="First epoch where alpha/sigma decay takes effect (default 1; e.g. 51 for Stable-Then-Decay)")
+    parser.add_argument("--alpha", type=float, default=0.015, help="SGD learning rate (default 0.015)")
+    parser.add_argument("--sigma", type=float, default=0.06, help="Exploration noise scale (default 0.06)")
     parser.add_argument("--max-dist", type=float, default=5.0, help="Maximum radial target distance in meters during training/validation (default 5.0)")
-    parser.add_argument("--optimizer", type=str, choices=["adam", "sgd"], default="adam", help="Master genome optimizer (default adam)")
-    parser.add_argument("--fitness-shaping", type=str, choices=["rank", "zscore"], default="rank", help="Fitness shaping method (default rank)")
-    parser.add_argument("--weight-decay", type=float, default=0.005, help="L2 weight decay coefficient (default 0.005, 0 to disable)")
-    parser.add_argument("--adam-beta1", type=float, default=0.9, help="Adam beta1 momentum factor (default 0.9)")
-    parser.add_argument("--adam-beta2", type=float, default=0.999, help="Adam beta2 second-moment factor (default 0.999)")
-    parser.add_argument("--duration", type=float, default=25.0, help="Max rollout duration per episode in seconds")
+    parser.add_argument("--duration", type=float, default=20.0, help="Max rollout duration per episode in seconds")
     parser.add_argument("--csv", type=str, default="training_log.csv", help="CSV log path")
     parser.add_argument("--output", type=str, default="best_model.npy", help="Output path for best model")
     parser.add_argument("--checkpoint", type=str, default="", help="Checkpoint path to resume")
@@ -776,10 +631,10 @@ def main():
     parser.add_argument("--val-hard-ratio", type=float, default=0.80, help="Fraction of hard scenarios in validation set (default 0.80)")
     parser.add_argument("--num-arenas", type=int, default=1, help="Number of parallel simulation arenas (default 1)")
     parser.add_argument("--arena-spacing", type=float, default=50.0, help="Spacing along X between arenas in meters")
-    parser.add_argument("--sensor-noise", type=float, default=0.02, help="Gaussian range noise std (m) on synthetic 3D point cloud during training (0 to disable, default 0.02)")
-    parser.add_argument("--sensor-dropout", type=float, default=0.03, help="Random ray/point dropout probability during training (0 to disable, default 0.03)")
-    parser.add_argument("--energy-weight", type=float, default=0.005, help="Fitness penalty weight on sum(||u||^2) (default 0.005; try 0.15-0.20 for smoother/efficient thrust)")
-    parser.add_argument("--jerk-weight", type=float, default=0.0, help="Fitness penalty weight on sum(||u_t - u_{t-1}||^2) (default 0.0; try 4.0-5.0 to penalize abrupt command jumps)")
+    parser.add_argument("--sensor-noise", type=float, default=0.0, help="Gaussian range noise std (m) on synthetic 3D point cloud during training (default 0.0)")
+    parser.add_argument("--sensor-dropout", type=float, default=0.0, help="Random ray/point dropout probability during training (default 0.0)")
+    parser.add_argument("--energy-weight", type=float, default=0.1, help="Fitness penalty weight on sum(||u||^2) (default 0.1)")
+    parser.add_argument("--jerk-weight", type=float, default=1.5, help="Fitness penalty weight on sum(||u_t - u_{t-1}||^2) (default 1.5)")
     parser.add_argument("--obstacles-3d", action="store_true", help="Enable unified 3D obstacles (vertical pillars + horizontal bars/overhangs/sills + seafloor at Z=-3.5m)")
     parser.add_argument("--randomize-floor", action="store_true", help="Domain randomization of seafloor depth with --obstacles-3d (50%% Z=-3.5m, 25%% deep [-7.5,-4.5]m, 25%% open ocean None)")
     args = parser.parse_args()
@@ -795,7 +650,6 @@ def main():
         runner = MultiArenaRunner(num_arenas=args.num_arenas, arena_spacing=args.arena_spacing)
     else:
         runner = EpisodeRunner(teleport_gazebo_obstacles=False)
-
     try:
         train_es(
             runner=runner,
@@ -803,15 +657,6 @@ def main():
             population_size=args.pop_size,
             alpha=args.alpha,
             sigma=args.sigma,
-            alpha_decay=args.alpha_decay,
-            sigma_decay=args.sigma_decay,
-            min_sigma=args.min_sigma,
-            decay_start_epoch=args.decay_start_epoch,
-            optimizer=args.optimizer,
-            fitness_shaping=args.fitness_shaping,
-            weight_decay=args.weight_decay,
-            adam_beta1=args.adam_beta1,
-            adam_beta2=args.adam_beta2,
             duration=args.duration,
             mc_samples=args.mc_samples,
             base_seed=args.seed,

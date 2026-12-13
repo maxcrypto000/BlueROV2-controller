@@ -62,13 +62,20 @@ def test_vertical_bands_and_caps():
     pos = np.array([0.0, 0.0, -1.0], dtype=np.float64)
     quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
 
-    # Short floating cylinder strictly ABOVE the robot (z=0.0, h=0.5 -> z in [-0.25, +0.25])
+    # Floating 3D box strictly ABOVE the robot (z=0.0, sz=0.5 -> z in [-0.25, +0.25])
     # Distance ~1.2m, dz in [+0.75, +1.25] -> el in [32 deg, 46 deg] -> strictly Band 2 ([+12, +45])
-    obs_above = np.array([[1.5, 0.0, 0.0]], dtype=np.float64)
-    grid_up, pts_up = compute_synthetic_spherical_obs(pos, quat, obs_above, pillar_radius=0.30, pillar_height=0.50)
-    assert len(pts_up) > 0, "Expected hits on upper cylinder"
-    assert np.all(grid_up[0:48] == 0.0), f"Upper cylinder leaked into lower/middle bands: {grid_up[0:48].max()}"
-    assert np.max(grid_up[48:72]) > 0.0, "Upper cylinder missing from top elevation band"
+    box_above = np.array([[1.5, 0.0, 0.0, 0.60, 0.60, 0.50, 0.0]], dtype=np.float64)
+    grid_up, pts_up = compute_synthetic_spherical_obs(
+        pos, quat, np.empty((0, 3), dtype=np.float64), boxes_local=box_above
+    )
+    assert len(pts_up) > 0, "Expected hits on upper 3D box"
+    assert np.all(grid_up[0:48] == 0.0), f"Upper box leaked into lower/middle bands: {grid_up[0:48].max()}"
+    assert np.max(grid_up[48:72]) > 0.0, "Upper box missing from top elevation band"
+
+    # Grounded vertical pillars extend down to z=-20m (matching XY collision depth), so visible even below z=-4m
+    deep_pos = np.array([0.0, 0.0, -5.0], dtype=np.float64)
+    grid_deep, pts_deep = compute_synthetic_spherical_obs(deep_pos, quat, np.array([[2.0, 0.0, -1.5]]))
+    assert len(pts_deep) > 0 and grid_deep[24] > 0.0, "Deep pillar must remain visible at z=-5.0m"
 
     # Short floating cylinder strictly BELOW the robot (z=-2.0, h=0.5 -> z in [-2.25, -1.75])
     obs_below = np.array([[1.5, 0.0, -2.0]], dtype=np.float64)

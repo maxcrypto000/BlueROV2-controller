@@ -7,7 +7,30 @@ Default topology: 80 inputs (3x24 spherical proximity grid + 8 nav features)
 Total parameters: 80*32 + 32 + 32*4 + 4 = 2,724.
 """
 
+import os
+from typing import Tuple, Union
 import numpy as np
+
+
+def load_policy_weights(
+    model_path: str,
+    return_info: bool = False,
+) -> Union[np.ndarray, Tuple[np.ndarray, str]]:
+    """
+    Loads flat neural network weights from either a raw .npy array or an ES checkpoint dict.
+    When `return_info=True`, returns `(weights, info_str)`.
+    """
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"Model file not found: {model_path}")
+    raw = np.load(model_path, allow_pickle=True)
+    if raw.ndim == 0 and isinstance(raw.item(), dict) and 'best_theta' in raw.item():
+        data = raw.item()
+        weights = np.asarray(data['best_theta'], dtype=np.float64)
+        info = f"Checkpoint (Gen {data.get('generation', 'N/A')}, BestFitness={data.get('best_fitness', 'N/A')})"
+    else:
+        weights = np.asarray(raw, dtype=np.float64)
+        info = "Raw weights (.npy)"
+    return (weights, info) if return_info else weights
 
 
 class NeuralNetwork:

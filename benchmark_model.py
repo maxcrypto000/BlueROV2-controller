@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from sviluppo2.environment import sample_scenario
+from sviluppo2.neural_network import load_policy_weights
 from sviluppo2.point_cloud import point_to_boxes_surface_dist
 
 
@@ -45,25 +46,6 @@ CSV_COLUMNS = [
     'proximity_penalty',
     'collision_penalty',
 ]
-
-
-def load_model_weights(model_path: str) -> Tuple[np.ndarray, str]:
-    """Loads flat network weights from a raw .npy array or ES checkpoint dict."""
-    if not os.path.exists(model_path):
-        print(f"[ERRORE] File modello non trovato: {model_path}")
-        sys.exit(1)
-
-    raw = np.load(model_path, allow_pickle=True)
-    if raw.ndim == 0 and isinstance(raw.item(), dict) and 'best_theta' in raw.item():
-        data = raw.item()
-        weights = np.asarray(data['best_theta'], dtype=np.float64)
-        gen = data.get('generation', 'N/A')
-        fit = data.get('best_fitness', 'N/A')
-        info = f"Checkpoint (Gen {gen}, BestFitness={fit})"
-    else:
-        weights = np.asarray(raw, dtype=np.float64)
-        info = "Raw weights (.npy)"
-    return weights, info
 
 
 def compute_episode_metrics(
@@ -512,16 +494,20 @@ def run_benchmark(
     floor_z_override: Optional[float] = None,
 ):
     """Runs N deterministic episodes using a single EpisodeRunner and outputs report, CSV, and PNG."""
-    weights, weight_info = load_model_weights(model_path)
+    try:
+        weights, weight_info = load_policy_weights(model_path, return_info=True)
+    except FileNotFoundError as exc:
+        print(f"[ERRORE] {exc}")
+        sys.exit(1)
     print(f"\n[MODEL] Caricato {model_path} ({weight_info}, {weights.shape[0]:,} parametri)")
 
     import rclpy
-    from evaluate_model import resolve_arena_config, resolve_model_architecture
+    from evaluate_model import resolve_arena_config
     from sviluppo2.episode_runner import EpisodeRunner
 
     rclpy.init()
     arena_cfg = resolve_arena_config(arena_idx)
-    input_size, hidden_size, _ = resolve_model_architecture(int(weights.shape[0]))
+    input_size, hidden_size = 80, 32
     teleport_obs = (arena_cfg['namespace'] == 'bluerov2')
     print(
         f"[ARENA] Modalita' rilevata: namespace='{arena_cfg['namespace']}', "

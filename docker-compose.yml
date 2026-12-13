@@ -74,7 +74,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 50 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.015 --alpha-decay 1.0 --sigma 0.06 --sigma-decay 1.0 --sensor-noise 0.0 --sensor-dropout 0.0 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --output best_model_stage1_3d.npy --csv training_log_stage1_3d.csv --checkpoint-out checkpoint_stage1_3d_latest.npy
+    command: ros2 run sviluppo2 evolution --epochs 50 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --alpha 0.015 --sigma 0.06 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --output best_model_stage1_3d.npy --csv training_log_stage1_3d.csv --checkpoint-out checkpoint_stage1_3d_latest.npy
 
   # ============================================================================
   # 2A. EVOLUTION 3D UNIVERSAL (STADIO 2 — 30 EP): Fine-tuning da best_model_stage1_3d.npy
@@ -100,52 +100,7 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.010 --alpha-decay 1.0 --sigma 0.045 --sigma-decay 1.0 --sensor-noise 0.0 --sensor-dropout 0.0 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --randomize-floor --checkpoint best_model_stage1_3d.npy --output best_model.npy --csv training_log.csv --checkpoint-out checkpoint_latest.npy
-
-  # ============================================================================
-  # 2B. EVOLUTION HARD: Fine-tuning su scenari difficili partendo da best_model.npy
-  #     (Se interrotto, riprendere cambiando --checkpoint best_model.npy in checkpoint_hard_latest.npy)
-  # ============================================================================
-  evolution_hard:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: bluerov2_sviluppo2:latest
-    container_name: bluerov2_evo_hard
-    network_mode: host
-    ipc: host
-    init: true
-    environment:
-      - ROS_DOMAIN_ID=0
-      - ROS_LOCALHOST_ONLY=1
-      - IGN_IP=127.0.0.1
-      - PYTHONUNBUFFERED=1
-    volumes:
-      - ./:/ros2_ws/src/sviluppo2
-    working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 20 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.008 --alpha-decay 1.0 --sigma 0.04 --sigma-decay 1.0 --sensor-noise 0.02 --sensor-dropout 0.03 --checkpoint best_model.npy --output best_model_hard.npy --csv training_log_hard.csv --checkpoint-out checkpoint_hard_latest.npy
-
-  # ============================================================================
-  # 2C. EVOLUTION SMOOTH: Fine-tuning su energia & smoothness (jerk) da best_model_v5_95%.npy
-  # ============================================================================
-  evolution_smooth:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: bluerov2_sviluppo2:latest
-    container_name: bluerov2_evo_smooth
-    network_mode: host
-    ipc: host
-    init: true
-    environment:
-      - ROS_DOMAIN_ID=0
-      - ROS_LOCALHOST_ONLY=1
-      - IGN_IP=127.0.0.1
-      - PYTHONUNBUFFERED=1
-    volumes:
-      - ./:/ros2_ws/src/sviluppo2
-    working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 run sviluppo2 evolution --epochs 20 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --optimizer sgd --fitness-shaping zscore --weight-decay 0.0 --alpha 0.008 --alpha-decay 1.0 --sigma 0.04 --sigma-decay 1.0 --sensor-noise 0.0 --sensor-dropout 0.0 --energy-weight 0.20 --jerk-weight 5.0 --checkpoint best_model_v5_95%.npy --output best_model_smooth.npy --csv training_log_smooth.csv --checkpoint-out checkpoint_smooth_latest.npy
+    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --alpha 0.010 --sigma 0.045 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --randomize-floor --checkpoint best_model_stage1_3d.npy --output best_model.npy --csv training_log.csv --checkpoint-out checkpoint_latest.npy
 
   # ============================================================================
   # 3. EVALUATE: Valutazione del miglior modello (genera eval_trajectory.csv/png)

@@ -9,7 +9,7 @@ service bridge for fast zero-inertia resets.
 """
 
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from nav_msgs.msg import Odometry
 import numpy as np
 import rclpy
@@ -121,7 +121,6 @@ class MultiArenaRunner(Node):
         hidden_size: int = 32,
         node_name: str = 'multi_arena_runner',
         use_sim_time: bool = True,
-        teleport_gazebo_obstacles: bool = False,
     ):
         overrides = [
             rclpy.parameter.Parameter('use_sim_time', rclpy.parameter.Parameter.Type.BOOL, use_sim_time)
@@ -130,7 +129,6 @@ class MultiArenaRunner(Node):
 
         self.num_arenas = max(1, int(num_arenas))
         self.arena_spacing = float(arena_spacing)
-        self.teleport_gazebo_obstacles = bool(teleport_gazebo_obstacles)
 
         configs = get_arena_configs(self.num_arenas, self.arena_spacing)
         self.slots: List[ArenaSlot] = [
@@ -139,9 +137,6 @@ class MultiArenaRunner(Node):
         # Primary MLP reference used by evolution.py to query param_count / initial weights
         self.nn = self.slots[0].nn
 
-        self.target_local = np.array([3.5, 1.5, -1.5], dtype=np.float64)
-        self.obstacles_local = np.zeros((0, 3), dtype=np.float64)
-
         # Persistent ROS 2 client for /world/ocean/set_pose
         self.set_pose_client = (
             self.create_client(SetEntityPose, '/world/ocean/set_pose') if SetEntityPose is not None else None
@@ -149,8 +144,7 @@ class MultiArenaRunner(Node):
 
         self.get_logger().info(
             f'=== [MultiArenaRunner] Ready with {self.num_arenas} parallel arenas '
-            f'(spacing={self.arena_spacing:.1f}m, {self.nn.input_size}->{self.nn.hidden_size}->4, '
-            f'teleport_obs={self.teleport_gazebo_obstacles}) ==='
+            f'(spacing={self.arena_spacing:.1f}m, {self.nn.input_size}->{self.nn.hidden_size}->4) ==='
         )
 
     def stop_all(self):
@@ -177,67 +171,6 @@ class MultiArenaRunner(Node):
             if all(s.motion.wrench_pub.get_subscription_count() > 0 for s in active_slots):
                 return
             rclpy.spin_once(self, timeout_sec=0.02)
-
-    def setup_scenario_all_arenas(
-        self,
-        target_pos: np.ndarray,
-        obstacle_positions: np.ndarray,
-        max_pillars: int = 6,
-    ) -> bool:
-        """Stores shared scenario geometry (and optionally teleports visual pillars in Gazebo)."""
-        self.target_local = np.asarray(target_pos, dtype=np.float64)
-        obs_arr = np.asarray(obstacle_positions, dtype=np.float64)
-        self.obstacles_local = obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64)
-        if not self.teleport_gazebo_obstacles:
-            return True
-
-        n_active = len(self.obstacles_local)
-        calls: List[Tuple[str, float, float, float, float]] = []
-        for slot in self.slots:
-            ax, ay = slot.origin
-            for i in range(max_pillars):
-                p_name = f'{slot.pillar_prefix}_{i + 1}'
-                if i < n_active:
-                    ox, oy, oz = ax + float(self.obstacles_local[i][0]), ay + float(self.obstacles_local[i][1]), float(self.obstacles_local[i][2])
-                else:
-                    ox, oy, oz = ax + 100.0, ay + 100.0, -100.0
-                calls.append((p_name, ox, oy, oz, 0.0))
-
-        if teleport_via_ros_service(self, self.set_pose_client, calls, timeout_sec=1.5):
-            return True
-        return teleport_models_vector(calls)
-
-    def setup_scenarios_per_arena(
-        self,
-        scenarios_list: List[Dict[str, Any]],
-        max_pillars: int = 6,
-    ) -> bool:
-        """Optionally teleports an independent obstacle layout into each active arena."""
-        if not scenarios_list:
-            return True
-        if len(scenarios_list) > self.num_arenas:
-            raise ValueError(f'Scenario batch size {len(scenarios_list)} exceeds num_arenas={self.num_arenas}')
-        if not self.teleport_gazebo_obstacles:
-            return True
-
-        calls: List[Tuple[str, float, float, float, float]] = []
-        for slot, scen in zip(self.slots[: len(scenarios_list)], scenarios_list):
-            obs_arr = np.asarray(scen['obstacles'], dtype=np.float64)
-            if obs_arr.ndim == 1:
-                obs_arr = np.array([obs_arr], dtype=np.float64)
-            n_active = len(obs_arr)
-            ax, ay = slot.origin
-            for i in range(max_pillars):
-                p_name = f'{slot.pillar_prefix}_{i + 1}'
-                if i < n_active:
-                    ox, oy, oz = ax + float(obs_arr[i][0]), ay + float(obs_arr[i][1]), float(obs_arr[i][2])
-                else:
-                    ox, oy, oz = ax + 100.0, ay + 100.0, -100.0
-                calls.append((p_name, ox, oy, oz, 0.0))
-
-        if teleport_via_ros_service(self, self.set_pose_client, calls, timeout_sec=1.5):
-            return True
-        return teleport_models_vector(calls)
 
     def reset_robots_batch(
         self,
@@ -387,7 +320,12 @@ class MultiArenaRunner(Node):
 
         clock = self.get_clock()
         use_sim = self.get_parameter('use_sim_time').get_parameter_value().bool_value
-        rclpy.spin_once(self, timeout_sec=0.005)
+        if use_sim and clock.now().nanoseconds == 0:
+            clk_deadline = time.time() + 0.5
+            while time.time() < clk_deadline and rclpy.ok() and clock.now().nanoseconds == 0:
+                rclpy.spin_once(self, timeout_sec=0.01)
+        else:
+            rclpy.spin_once(self, timeout_sec=0.005)
         has_sim_clock = use_sim and (clock.now().nanoseconds > 0)
 
         step = 0
@@ -537,90 +475,52 @@ class MultiArenaRunner(Node):
 
     def run_batch(
         self,
-        weights_list: List[np.ndarray],
-        target_pos: np.ndarray,
-        obstacle_positions: np.ndarray,
+        weights: Union[np.ndarray, Sequence[np.ndarray]],
+        scenarios: Union[Dict[str, Any], Sequence[Dict[str, Any]]],
         max_duration: float = 20.0,
         control_freq: float = 10.0,
         target_threshold: float = 0.55,
-        teleport_pillars: bool = False,
-        verbose: bool = False,
         sensor_noise_std: float = 0.0,
         sensor_dropout_prob: float = 0.0,
         rng: Optional[Any] = None,
         energy_weight: float = 0.005,
         jerk_weight: float = 0.0,
-        box_obstacles: Optional[np.ndarray] = None,
-        floor_z: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
-        """Evaluates up to num_arenas distinct genomes in parallel on the same scenario."""
+        """
+        Evaluates up to num_arenas episodes in parallel:
+          - K distinct policies (`weights` = list) on 1 shared scenario (`scenarios` = dict), OR
+          - 1 fixed policy (`weights` = 1D ndarray) across K validation scenarios (`scenarios` = list), OR
+          - K paired (policy_i, scenario_i) rollouts.
+        """
+        single_policy = isinstance(weights, np.ndarray) and weights.ndim == 1
+        single_scenario = isinstance(scenarios, dict)
+
+        if single_policy and single_scenario:
+            weights_list = [weights]
+            scenarios_list = [scenarios]
+        elif single_policy:
+            scenarios_list = list(scenarios)
+            weights_list = [weights] * len(scenarios_list)
+        elif single_scenario:
+            weights_list = list(weights)
+            scenarios_list = [scenarios] * len(weights_list)
+        else:
+            weights_list = list(weights)
+            scenarios_list = list(scenarios)
+            if len(weights_list) != len(scenarios_list):
+                raise ValueError(
+                    f'Mismatched batch sizes: {len(weights_list)} policies vs {len(scenarios_list)} scenarios'
+                )
+
         if not weights_list:
             return []
         if len(weights_list) > self.num_arenas:
             raise ValueError(f'Batch size {len(weights_list)} exceeds num_arenas={self.num_arenas}')
 
-        self.target_local = np.asarray(target_pos, dtype=np.float64)
-        obs_arr = np.asarray(obstacle_positions, dtype=np.float64)
-        if obs_arr.size == 0:
-            self.obstacles_local = np.empty((0, 3), dtype=np.float64)
-        else:
-            self.obstacles_local = obs_arr if obs_arr.ndim == 2 else np.array([obs_arr], dtype=np.float64)
-        boxes_arr = (
-            np.asarray(box_obstacles, dtype=np.float64).reshape(-1, 7)
-            if (box_obstacles is not None and np.asarray(box_obstacles).size > 0)
-            else None
-        )
-
-        if teleport_pillars:
-            self.setup_scenario_all_arenas(self.target_local, self.obstacles_local)
-
         active_slots = self.slots[: len(weights_list)]
-        for slot, weights in zip(active_slots, weights_list):
-            slot.nn.set_weights_flat(weights)
+        for slot, w in zip(active_slots, weights_list):
+            slot.nn.set_weights_flat(w)
         for idle_slot in self.slots[len(weights_list) :]:
-            idle_slot.motion.stop()
-
-        #prepare the drones bystopping them, configuring the thruster manager and waiting  for odom
-        self._wait_for_wrench_subscribers(active_slots)
-        self.reset_robots_batch(active_slots, 0.0, 0.0, -1.0, 0.0)
-        self.wait_for_sensors(active_slots, timeout=15.0)
-
-        return self._run_parallel_loop(
-            active_slots=active_slots,
-            targets=[self.target_local] * len(active_slots),
-            obstacles_list=[self.obstacles_local] * len(active_slots),
-            max_duration=max_duration,
-            control_freq=control_freq,
-            target_threshold=target_threshold,
-            sensor_noise_std=sensor_noise_std,
-            sensor_dropout_prob=sensor_dropout_prob,
-            rng=rng,
-            energy_weight=energy_weight,
-            jerk_weight=jerk_weight,
-            boxes_list=[boxes_arr] * len(active_slots),
-            floor_z_list=[floor_z] * len(active_slots),
-        )
-
-    def run_scenarios_batch(
-        self,
-        weights: np.ndarray,
-        scenarios_list: List[Dict[str, Any]],
-        max_duration: float = 20.0,
-        control_freq: float = 10.0,
-        target_threshold: float = 0.55,
-        energy_weight: float = 0.005,
-        jerk_weight: float = 0.0,
-    ) -> List[Dict[str, Any]]:
-        """Evaluates a single fixed policy across up to num_arenas distinct validation scenarios."""
-        if not scenarios_list:
-            return []
-        if len(scenarios_list) > self.num_arenas:
-            raise ValueError(f'Scenario batch size {len(scenarios_list)} exceeds num_arenas={self.num_arenas}')
-
-        active_slots = self.slots[: len(scenarios_list)]
-        for slot in active_slots:
-            slot.nn.set_weights_flat(weights)
-        for idle_slot in self.slots[len(scenarios_list) :]:
             idle_slot.motion.stop()
 
         targets: List[np.ndarray] = []
@@ -642,11 +542,9 @@ class MultiArenaRunner(Node):
             floor_z_list.append(scen.get('floor_z', None))
 
         self._wait_for_wrench_subscribers(active_slots)
-        self.setup_scenarios_per_arena(scenarios_list)
         self.reset_robots_batch(active_slots, 0.0, 0.0, -1.0, 0.0)
         self.wait_for_sensors(active_slots, timeout=15.0)
 
-        # Validation is always deterministic (zero synthetic sensor noise/dropout)
         return self._run_parallel_loop(
             active_slots=active_slots,
             targets=targets,
@@ -654,9 +552,9 @@ class MultiArenaRunner(Node):
             max_duration=max_duration,
             control_freq=control_freq,
             target_threshold=target_threshold,
-            sensor_noise_std=0.0,
-            sensor_dropout_prob=0.0,
-            rng=None,
+            sensor_noise_std=sensor_noise_std,
+            sensor_dropout_prob=sensor_dropout_prob,
+            rng=rng,
             energy_weight=energy_weight,
             jerk_weight=jerk_weight,
             boxes_list=boxes_list,

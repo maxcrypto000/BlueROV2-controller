@@ -4,11 +4,28 @@ Plots training convergence curves from CSV telemetry log.
 """
 
 import argparse
+import csv
 import os
 import sys
+from typing import Dict
 import matplotlib
 import numpy as np
-import pandas as pd
+
+
+def _load_training_csv(csv_path: str) -> Dict[str, np.ndarray]:
+    """Loads numeric columns from a training CSV into float64 arrays (empty/invalid cells -> NaN)."""
+    with open(csv_path, 'r', encoding='utf-8', newline='') as f:
+        reader = csv.DictReader(f)
+        columns = reader.fieldnames or []
+        raw_cols = {col: [] for col in columns}
+        for row in reader:
+            for col in columns:
+                val = (row.get(col) or '').strip()
+                try:
+                    raw_cols[col].append(float(val) if val != '' else np.nan)
+                except ValueError:
+                    raw_cols[col].append(np.nan)
+    return {col: np.asarray(vals, dtype=np.float64) for col, vals in raw_cols.items()}
 
 
 def format_duration(seconds: float) -> str:
@@ -32,12 +49,12 @@ def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "trainin
         matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
-    df = pd.read_csv(csv_path)
-    epochs = df['Epoch'].values
+    data = _load_training_csv(csv_path)
+    epochs = data['Epoch']
 
-    has_val_sr = 'ValSuccessRate' in df.columns and df['ValSuccessRate'].notna().any()
-    has_val_fit = 'ValFitness' in df.columns and df['ValFitness'].notna().any()
-    has_val_crash = 'ValCrashRate' in df.columns and df['ValCrashRate'].notna().any()
+    has_val_sr = 'ValSuccessRate' in data and bool(np.any(~np.isnan(data['ValSuccessRate'])))
+    has_val_fit = 'ValFitness' in data and bool(np.any(~np.isnan(data['ValFitness'])))
+    has_val_crash = 'ValCrashRate' in data and bool(np.any(~np.isnan(data['ValCrashRate'])))
 
     if has_val_sr:
         fig, (ax1, ax_val, ax2, ax3) = plt.subplots(
@@ -54,13 +71,13 @@ def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "trainin
     fig.suptitle('BlueROV2 Target Navigation — Evolution Strategy (ES) Telemetry', fontsize=14, fontweight='bold', y=0.97)
 
     # Panel 1: Fitness
-    ax1.plot(epochs, df['GlobalBestFitness'].values, color='#2ca02c', linewidth=2.2, label='Global Best Train Candidate')
-    ax1.plot(epochs, df['BestFitnessEpoch'].values, color='#1f77b4', linestyle='--', linewidth=1.4, label='Epoch Best Candidate')
-    ax1.plot(epochs, df['MeanFitnessEpoch'].values, color='#ff7f0e', linewidth=2.0, label='Epoch Population Mean')
-    ax1.plot(epochs, df['WorstFitnessEpoch'].values, color='#d62728', linestyle=':', linewidth=1.2, label='Epoch Worst Candidate')
-    ax1.fill_between(epochs, df['WorstFitnessEpoch'].values, df['BestFitnessEpoch'].values, color='#1f77b4', alpha=0.10, label='Candidate Spread')
+    ax1.plot(epochs, data['GlobalBestFitness'], color='#2ca02c', linewidth=2.2, label='Global Best Train Candidate')
+    ax1.plot(epochs, data['BestFitnessEpoch'], color='#1f77b4', linestyle='--', linewidth=1.4, label='Epoch Best Candidate')
+    ax1.plot(epochs, data['MeanFitnessEpoch'], color='#ff7f0e', linewidth=2.0, label='Epoch Population Mean')
+    ax1.plot(epochs, data['WorstFitnessEpoch'], color='#d62728', linestyle=':', linewidth=1.2, label='Epoch Worst Candidate')
+    ax1.fill_between(epochs, data['WorstFitnessEpoch'], data['BestFitnessEpoch'], color='#1f77b4', alpha=0.10, label='Candidate Spread')
     if has_val_fit:
-        val_fit = pd.to_numeric(df['ValFitness'], errors='coerce').values
+        val_fit = data['ValFitness']
         mask_vf = ~np.isnan(val_fit)
         ax1.plot(epochs[mask_vf], val_fit[mask_vf], color='#8c564b', linewidth=2.2, marker='o', markersize=3.5, label='Validation Fitness (es.theta)')
     ax1.set_ylabel('Fitness Score', fontsize=11, fontweight='bold')
@@ -70,7 +87,7 @@ def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "trainin
 
     # Panel 2 (optional): Validation Reliability (Success Rate & Crash Rate)
     if ax_val is not None:
-        val_sr = pd.to_numeric(df['ValSuccessRate'], errors='coerce').values
+        val_sr = data['ValSuccessRate']
         mask_sr = ~np.isnan(val_sr)
         ep_v = epochs[mask_sr]
         sr_v = val_sr[mask_sr]
@@ -80,13 +97,13 @@ def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "trainin
         ax_val.plot(ep_v, running_best_sr, color='#1b7837', linestyle='--', linewidth=1.5, alpha=0.85, label='Best Validation Success Rate (%)')
 
         if has_val_crash:
-            val_cr = pd.to_numeric(df['ValCrashRate'], errors='coerce').values
+            val_cr = data['ValCrashRate']
             mask_cr = ~np.isnan(val_cr)
             ax_val.plot(epochs[mask_cr], val_cr[mask_cr], color='#d62728', linestyle=':', linewidth=1.8, marker='x', markersize=4.5, label='Validation Crash Rate (%)')
 
         # Highlight best validation epoch (lexicographic: ValSuccessRate, then ValFitness)
         if has_val_fit:
-            val_fit_all = pd.to_numeric(df['ValFitness'], errors='coerce').values
+            val_fit_all = data['ValFitness']
             vf_v = np.where(np.isnan(val_fit_all[mask_sr]), -np.inf, val_fit_all[mask_sr])
             best_idx = max(range(len(sr_v)), key=lambda i: (sr_v[i], vf_v[i]))
         else:
@@ -112,13 +129,13 @@ def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "trainin
         ax_val.legend(loc='upper left', framealpha=0.9, fontsize=9)
 
     # Panel 3: Sigma & Alpha
-    ax2.plot(epochs, df['Sigma'].values, color='#6a3d9a', linewidth=2.0, label='Exploration Noise (Sigma)')
+    ax2.plot(epochs, data['Sigma'], color='#6a3d9a', linewidth=2.0, label='Exploration Noise (Sigma)')
     ax2.set_ylabel('Sigma (Noise Scale)', color='#6a3d9a', fontsize=11, fontweight='bold')
     ax2.tick_params(axis='y', labelcolor='#6a3d9a')
     ax2.grid(True, linestyle='--', alpha=0.6)
 
     ax2_r = ax2.twinx()
-    ax2_r.plot(epochs, df['Alpha'].values, color='#33a02c', linestyle='-.', linewidth=1.8, label='Learning Rate (Alpha)')
+    ax2_r.plot(epochs, data['Alpha'], color='#33a02c', linestyle='-.', linewidth=1.8, label='Learning Rate (Alpha)')
     ax2_r.set_ylabel('Alpha (Learning Rate)', color='#33a02c', fontsize=11, fontweight='bold')
     ax2_r.tick_params(axis='y', labelcolor='#33a02c')
 
@@ -128,7 +145,7 @@ def plot_telemetry(csv_path: str = "training_log.csv", save_path: str = "trainin
     ax2.set_title('Parameter Annealing (Exploration vs Exploitation)', fontsize=11)
 
     # Panel 4: Execution Time
-    durations = df['DurationSec'].values
+    durations = data['DurationSec']
     ax3.bar(epochs, durations, color='#17becf', alpha=0.6, width=0.7, label='Wall-Clock Time (s)')
     mean_duration = float(np.mean(durations))
     total_duration = float(np.sum(durations))

@@ -10,40 +10,34 @@ LiDAR, or multi-sensor fusion), subclass `RealEpisodeRunner` and implement:
   - `get_real_observation(target_world)` -> np.ndarray of shape (80,) for full custom control.
 """
 
+import json
 import os
 import time
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 import numpy as np
 import rclpy
 from visualization_msgs.msg import Marker
 
 from sviluppo2.motion_controller import MotionController
-from sviluppo2.neural_network import NeuralNetwork
+from sviluppo2.neural_network import NeuralNetwork, load_policy_weights
 from sviluppo2.point_cloud import encode_point_cloud_spherical
 from sviluppo2.sensor_node import SensorNode
 
 
-def load_policy_weights(model_path: str) -> np.ndarray:
-    """Loads flat neural network weights from a raw .npy array or an ES checkpoint dict."""
-    if not os.path.exists(model_path):
-        raise FileNotFoundError(f"Model file not found: {model_path}")
-    raw = np.load(model_path, allow_pickle=True)
-    if raw.ndim == 0 and isinstance(raw.item(), dict) and 'best_theta' in raw.item():
-        return np.asarray(raw.item()['best_theta'], dtype=np.float64)
-    return np.asarray(raw, dtype=np.float64)
-
-
-def save_real_trajectory_csv(
+def save_trajectory_csv(
     csv_path: str,
     trajectory: np.ndarray,
     commands: np.ndarray,
     target_world: np.ndarray,
     obstacles: Optional[np.ndarray] = None,
+    boxes: Optional[np.ndarray] = None,
+    box_types: Optional[List[str]] = None,
+    floor_z: Optional[float] = None,
+    scene_3d_path: Optional[str] = None,
 ) -> None:
     """
-    Saves trajectory and thruster commands in a CSV format compatible with `visualize_trajectory.py`.
-    When `obstacles` (N, 3) is provided (e.g. from `--map`), writes numbered pillar columns so
-    `visualize_trajectory.py` renders the real-sensor rollout alongside the map obstacles.
+    Saves trajectory and thruster commands in CSV format compatible with `visualize_trajectory.py`,
+    and optionally writes/cleans the companion `eval_scene_3d.json` metadata file.
     """
     if len(trajectory) == 0:
         return
@@ -51,11 +45,12 @@ def save_real_trajectory_csv(
     if parent:
         os.makedirs(parent, exist_ok=True)
     target_cols = np.tile(np.asarray(target_world, dtype=np.float64).reshape(1, 3), (len(trajectory), 1))
-    if obstacles is not None and len(obstacles) > 0:
-        obs_arr = np.asarray(obstacles, dtype=np.float64).reshape(-1, 3)
+    if obstacles is not None:
+        obs_arr = np.asarray(obstacles, dtype=np.float64).reshape(-1, 3) if len(obstacles) > 0 else np.empty((0, 3), dtype=np.float64)
         n_obs_slots = max(6, len(obs_arr))
         padded_obs = np.full((n_obs_slots, 3), -100.0, dtype=np.float64)
-        padded_obs[:len(obs_arr)] = obs_arr
+        if len(obs_arr) > 0:
+            padded_obs[:len(obs_arr)] = obs_arr
         obs_cols = np.tile(padded_obs.flatten(), (len(trajectory), 1))
         legacy_obs = np.tile(padded_obs[0], (len(trajectory), 1))
         combined = np.hstack([trajectory, commands, target_cols, obs_cols, legacy_obs])
@@ -67,6 +62,25 @@ def save_real_trajectory_csv(
         combined = np.hstack([trajectory, commands, target_cols, hidden_obs])
         header = "time,x,y,z,dist,surge,sway,heave,yaw,target_x,target_y,target_z,obs_x,obs_y,obs_z"
     np.savetxt(csv_path, combined, delimiter=",", header=header, comments="", fmt="%.4f")
+
+    if scene_3d_path is not None:
+        has_boxes = boxes is not None and len(boxes) > 0
+        if has_boxes or floor_z is not None:
+            with open(scene_3d_path, 'w', encoding='utf-8') as f3d:
+                json.dump(
+                    {
+                        'boxes': np.asarray(boxes, dtype=np.float64).tolist() if has_boxes else [],
+                        'box_types': list(box_types) if box_types else [],
+                        'floor_z': floor_z,
+                    },
+                    f3d,
+                    indent=2,
+                )
+        elif os.path.exists(scene_3d_path):
+            os.remove(scene_3d_path)
+
+
+save_real_trajectory_csv = save_trajectory_csv
 
 
 class RealEpisodeRunner(SensorNode):

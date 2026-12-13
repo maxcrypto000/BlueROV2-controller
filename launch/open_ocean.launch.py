@@ -22,8 +22,6 @@ sl.declare_arg('target_x', default_value='3.5', description='Target X coordinate
 sl.declare_arg('target_y', default_value='1.5', description='Target Y coordinate')
 sl.declare_arg('target_z', default_value='-1.5', description='Target Z coordinate')
 sl.declare_arg('obstacle', default_value=True, description='Spawn obstacle pillar')
-sl.declare_arg('obs_x', default_value='1.8', description='Obstacle X coordinate')
-sl.declare_arg('obs_y', default_value='0.7', description='Obstacle Y coordinate')
 sl.declare_arg('obs_z', default_value='-1.5', description='Obstacle Z coordinate')
 sl.declare_arg('obs_r', default_value='0.3', description='Obstacle radius')
 sl.declare_arg('obs_h', default_value='5.0', description='Obstacle height (emerges +1.0m above surface)')
@@ -46,7 +44,7 @@ def generate_world_sdf(
     output_path: str,
     target_pos=(3.5, 1.5, -1.5),
     obstacle: bool = True,
-    obs_pos=(1.8, 0.7, -1.5),
+    obs_z: float = -1.5,
     obs_r: float = 0.3,
     obs_h: float = 5.0,
     rtf: float = 0.0,
@@ -58,7 +56,7 @@ def generate_world_sdf(
     num_pillars: int = 6,
 ):
     tx, ty, tz = target_pos
-    ox, oy, oz = obs_pos
+    oz = float(obs_z)
 
     obstacle_sdf = ""
     if obstacle:
@@ -328,8 +326,6 @@ def launch_setup():
     ty = float(sl.arg('target_y'))
     tz = float(sl.arg('target_z'))
     obs_enabled = _parse_bool(sl.arg('obstacle'))
-    ox = float(sl.arg('obs_x'))
-    oy = float(sl.arg('obs_y'))
     oz = float(sl.arg('obs_z'))
     obs_r = float(sl.arg('obs_r'))
     obs_h = float(sl.arg('obs_h'))
@@ -349,7 +345,7 @@ def launch_setup():
         world_path,
         target_pos=(tx, ty, tz),
         obstacle=obs_enabled,
-        obs_pos=(ox, oy, oz),
+        obs_z=oz,
         obs_r=obs_r,
         obs_h=obs_h,
         rtf=effective_rtf,

@@ -43,7 +43,6 @@ eval_trajectory.csv
 eval_trajectory.png
 eval_scene_3d.json
 training_curves.png
-bluerov2_3d_viewer.html
 benchmark_*.csv
 benchmark_*.png
 

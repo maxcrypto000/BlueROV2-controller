@@ -11,62 +11,21 @@ Usage (with Gazebo running `sensors:=true obstacle:=true num_arenas:=1`):
 """
 
 import argparse
-import json
 import os
 import sys
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 import numpy as np
 import rclpy
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
-from sviluppo2.real_runner import RealEpisodeRunner, save_real_trajectory_csv
+from sviluppo2.environment import load_map_file
+from sviluppo2.real_runner import RealEpisodeRunner, save_trajectory_csv
 try:
     from ros_gz_interfaces.srv import SetEntityPose
 except ImportError:
     SetEntityPose = None
-
-
-def load_map_file(map_path: str) -> Dict[str, Any]:
-    """
-    Loads a custom JSON scenario map (same schema as `evaluate_model.py --map`):
-      - 'target': [x, y, z]
-      - 'obstacles': [[x, y, z], ...] (z defaults to -1.5 if only [x, y] is provided)
-      - 'boxes' (optional): [[cx, cy, cz, sx, sy, sz, yaw], ...]
-      - 'box_types' (optional): ['bar' | 'overhang' | 'sill' | 'wall', ...]
-      - 'floor_z' (optional): float or null
-      - 'duration' (optional): max rollout duration in seconds
-    """
-    if not os.path.exists(map_path):
-        raise FileNotFoundError(f"Map file not found: {map_path}")
-    with open(map_path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    if 'target' not in data or 'obstacles' not in data:
-        raise ValueError(f"Map '{map_path}' must contain 'target' and 'obstacles' keys.")
-
-    target = np.asarray(data['target'], dtype=np.float64).reshape(3)
-    obs_rows = []
-    for item in data['obstacles']:
-        if len(item) == 2:
-            obs_rows.append([float(item[0]), float(item[1]), -1.5])
-        elif len(item) >= 3:
-            obs_rows.append([float(item[0]), float(item[1]), float(item[2])])
-    obstacles = np.asarray(obs_rows, dtype=np.float64) if obs_rows else np.empty((0, 3), dtype=np.float64)
-    boxes = (
-        np.asarray(data['boxes'], dtype=np.float64).reshape(-1, 7)
-        if data.get('boxes')
-        else np.empty((0, 7), dtype=np.float64)
-    )
-    return {
-        'name': str(data.get('name', os.path.basename(map_path))),
-        'target': target,
-        'obstacles': obstacles,
-        'boxes': boxes,
-        'box_types': list(data.get('box_types', [])),
-        'floor_z': float(data['floor_z']) if data.get('floor_z') is not None else None,
-        'duration': float(data['duration']) if 'duration' in data else None,
-    }
 
 
 # Exact Ping360 mount offset relative to `${ns}/base_link` from bluerov2_description/urdf/sensors.xacro
@@ -321,24 +280,18 @@ def main():
             verbose=True,
         )
         if args.save_csv and custom_map is not None and len(res.get('trajectory', [])) > 0:
-            save_real_trajectory_csv(
+            scene_3d_path = os.path.join(os.path.dirname(os.path.abspath(args.save_csv)), 'eval_scene_3d.json')
+            save_trajectory_csv(
                 args.save_csv,
                 res['trajectory'],
                 res['commands'],
                 np.asarray(effective_target, dtype=np.float64),
                 obstacles=custom_map['obstacles'],
+                boxes=custom_map['boxes'],
+                box_types=custom_map['box_types'],
+                floor_z=custom_map['floor_z'],
+                scene_3d_path=scene_3d_path,
             )
-            scene_3d_path = os.path.join(os.path.dirname(os.path.abspath(args.save_csv)), 'eval_scene_3d.json')
-            with open(scene_3d_path, 'w', encoding='utf-8') as f3d:
-                json.dump(
-                    {
-                        'boxes': custom_map['boxes'].tolist() if len(custom_map['boxes']) > 0 else [],
-                        'box_types': custom_map['box_types'],
-                        'floor_z': custom_map['floor_z'],
-                    },
-                    f3d,
-                    indent=2,
-                )
     finally:
         runner.motion.stop()
         runner.destroy_node()

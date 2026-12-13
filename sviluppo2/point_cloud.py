@@ -59,7 +59,7 @@ def point_to_boxes_surface_dist(pos_local: np.ndarray, boxes_local: Optional[np.
     return np.sqrt(qx * qx + qy * qy + qz * qz)
 
 
-def _quat_to_rot_matrix(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
+def quat_to_rot_matrix(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
     """
     Converts a quaternion (qx, qy, qz, qw) into a 3x3 orthonormal rotation matrix R (body -> world).
     """
@@ -81,6 +81,9 @@ def _quat_to_rot_matrix(qx: float, qy: float, qz: float, qw: float) -> np.ndarra
          [r20, r21, r22]],
         dtype=np.float64,
     )
+
+
+_quat_to_rot_matrix = quat_to_rot_matrix
 
 
 def build_spherical_ray_directions(
@@ -342,7 +345,7 @@ def raycast_scene_point_cloud(
     pos = np.asarray(pos_local, dtype=np.float64)
     q = np.asarray(quat_world, dtype=np.float64)
 
-    R = _quat_to_rot_matrix(float(q[0]), float(q[1]), float(q[2]), float(q[3]))
+    R = quat_to_rot_matrix(float(q[0]), float(q[1]), float(q[2]), float(q[3]))
     dirs_world = dirs_body @ R.T  # (M, 3)
 
     t_min = _raycast_cylinders_t(
