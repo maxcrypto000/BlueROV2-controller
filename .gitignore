@@ -56,3 +56,4 @@ checkpoint_*.npy
 *.log
 guida_ottimizzatori_es.md
 results/
+maps/labirinto_3d.json

@@ -62,7 +62,7 @@ Training is split into two stages configured in `docker-compose.yml`:
 │   ├── sensor_node.py             # Odometry subscriber & 8-dim nav observation
 │   └── motion_controller.py       # 4-DOF Wrench publisher with buoyancy trim
 ├── launch/open_ocean.launch.py    # Gazebo Fortress world & multi-arena/GUI launcher
-├── maps/                          # Custom JSON test maps (5 scenarios)
+├── maps/                          # Custom JSON test maps (4 scenarios)
 ├── examples/                      # Real-sensor examples (Ping360 sonar + custom template)
 ├── tests/                         # Automated offline test suites (4 suites + golden baseline)
 ├── assets/                        # Documentation figures (trajectories, benchmark, training curves)
@@ -149,10 +149,9 @@ docker exec -it bluerov2_sim_gui bash -c '
 *(In `docker-compose.yml`, `simulation_gui` automatically forwards `${DISPLAY:-:0}` and `${XAUTHORITY:-${HOME}/.Xauthority}` on any Linux host.)*
 
 ### C. Testing on Custom JSON Maps (`maps/`)
-Five ready-to-use maps are included in `maps/`:
+Four ready-to-use maps are included in `maps/`:
 - `maps/long_forest_18m.json` — 18 m long pillar corridor (open ocean, `floor_z: null`)
 - `maps/dense_forest_360.json` — dense pillar forest (open ocean, `floor_z: null`)
-- `maps/labirinto_3d.json` — 3D corridor maze with walls, overhangs, and sills (`floor_z: -3.5`)
 - `maps/percorso_3d_misto.json` — 15 mixed obstacles (6 pillars + 3 sills + 3 bars + 1 overhang + 2 walls, `floor_z: -3.5`)
 - `maps/muri_dal_basso.json` — 3 rows of floor-up sill walls + pillars forcing vertical climb-over maneuvers (`floor_z: -3.5`)
 
@@ -165,7 +164,7 @@ docker exec -it bluerov2_sim_gui bash -c '
 '
 ```
 
-**Run all 5 maps sequentially (works on `bluerov2_sim_gui` or fast `4x` on `bluerov2_sim` with `--arena 1`):**
+**Run all 4 maps sequentially (works on `bluerov2_sim_gui` or fast `4x` on `bluerov2_sim` with `--arena 1`):**
 ```bash
 docker exec -it bluerov2_sim_gui bash -c '
   source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash &&
@@ -235,7 +234,6 @@ docker compose -f docker-compose.deploy.yml build controller
 **1. Test in Gazebo GUI with the real simulated Ping360 (`gpu_ray`) sensor:**
 Launch Gazebo with `sensors:=true` and visual pillars enabled:
 ```bash
-docker compose stop simulation simulation_gui
 docker compose run --rm --name bluerov2_sonar_gui simulation_gui \
   ros2 launch sviluppo2 open_ocean.launch.py \
   gui:=true rtf:=1.0 num_arenas:=1 camera:=false sensors:=true obstacle:=true num_pillars:=30
@@ -270,18 +268,3 @@ docker compose -f docker-compose.deploy.yml run --rm controller \
 
 > **Note on `--extrude-3d`**: the Ping360 is a **2D planar** sonar. Passing `--extrude-3d` projects planar hits into the upper and lower elevation bands (`±28.5°`) so the 3-band policy treats detected pillars as full-height vertical obstacles. Full 3D avoidance of suspended overhangs/sills requires a true 3D sensor (3D sonar, stereo/depth camera, or underwater LiDAR) via `CustomSensorRunner`.
 
----
-
-## 4. Automated Offline Test Suite
-
-All `4` core test suites run completely offline (no Gazebo required):
-```bash
-docker run --rm -v "$(pwd):/ros2_ws/src/sviluppo2" -w /ros2_ws/src/sviluppo2 bluerov2_sviluppo2:latest bash -c '
-  source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash &&
-  export PYTHONPATH=/ros2_ws/src/sviluppo2:$PYTHONPATH
-  python3 tests/test_regression.py
-  python3 tests/test_obstacles_3d.py
-  python3 tests/test_point_cloud.py
-  python3 tests/test_real_runner.py
-'
-```
