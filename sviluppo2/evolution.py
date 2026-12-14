@@ -518,6 +518,7 @@ def train_es(
         val_stats = None
 
         if val_scenarios:
+            # evaluate on validation set
             val_stats = evaluate_validation_set(
                 runner,
                 es.theta,
@@ -538,6 +539,7 @@ def train_es(
                 (val_sr > es.best_val_success_rate + 1e-9)
                 or (abs(val_sr - es.best_val_success_rate) <= 1e-9 and val_fit > es.best_val_fitness)
             )
+            #update best validation set
             if is_new_val_best:
                 es.best_val_success_rate = val_sr
                 es.best_val_fitness = val_fit

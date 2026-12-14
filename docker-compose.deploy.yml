@@ -1,10 +1,10 @@
 # ==============================================================================
-# docker-compose.deploy.yml — Deployment leggero del controllore BlueROV2
+# docker-compose.deploy.yml — Lightweight BlueROV2 controller deployment
 #
-# Solo runtime `RealEpisodeRunner` + `best_model.npy` (`ros:humble-ros-base`,
+# Runtime-only `RealEpisodeRunner` + `best_model.npy` (`ros:humble-ros-base`,
 # ~1.1 GB, zero Gazebo/X11/OpenCV/Matplotlib).
 #
-# Uso su hardware reale o sorgente ROS 2 esterna:
+# Usage on real hardware or external ROS 2 source:
 #   docker compose -f docker-compose.deploy.yml build
 #   docker compose -f docker-compose.deploy.yml run --rm controller \
 #     python3 examples/bluerov2_sonar_example.py \

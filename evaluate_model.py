@@ -103,7 +103,7 @@ def evaluate(
         rclpy.shutdown()
         sys.exit(1)
 
-    # Determina coordinate del target e degli ostacoli
+    # Determine coordinates of obstacles and target
     boxes = np.empty((0, 7), dtype=np.float64)
     box_types = []
     floor_z = None

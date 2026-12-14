@@ -1,5 +1,5 @@
 # ==============================================================================
-# Dockerfile per BlueROV2 Navigation & Evolution Strategy (sviluppo2)
+# Dockerfile for BlueROV2 Navigation & Evolution Strategy (sviluppo2)
 # ROS 2 Humble + Ignition Gazebo Fortress + BlueROV2 + Thruster Manager
 # ==============================================================================
 
@@ -9,7 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV ROS_DISTRO=humble
 
-# 1. Installazione dipendenze di sistema, Gazebo Fortress e librerie scientifiche/grafiche
+# 1. Install system dependencies, Gazebo Fortress, and scientific/graphics libraries
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     python3-pip \
@@ -29,7 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     psmisc \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Setup workspace ROS 2 e download pacchetti BlueROV2 esterni
+# 2. Setup ROS 2 workspace and clone external BlueROV2 packages
 WORKDIR /ros2_ws/src
 
 RUN git clone https://github.com/CentraleNantesROV/bluerov2.git \
@@ -37,23 +37,23 @@ RUN git clone https://github.com/CentraleNantesROV/bluerov2.git \
     && git clone https://github.com/CentraleNantesROV/auv_control.git \
     && git clone https://github.com/oKermorgant/pose_to_tf.git
 
-# 3. Ottimizzazione: disattivazione bridge PointCloud2 pesante per massimizzare il frame-rate
+# 3. Optimization: disable heavy PointCloud2 sonar bridge to maximize simulation frame rate
 RUN sed -i "s|bridges.append(GazeboBridge(f'{ns}/sonar/points'|# bridges.append(GazeboBridge(f'{ns}/sonar/points'|g" \
     /ros2_ws/src/bluerov2/bluerov2_description/launch/upload_bluerov2_launch.py
 
-# 3B. Disattivazione rendering continuo della telecamera quando non sottoscritta (resta attivabile con camera:=true)
+# 3B. Disable continuous camera rendering when not subscribed (still enableable via camera:=true)
 RUN sed -i '/<sensor name="camera"/,/<\/sensor>/ s|<always_on>1</always_on>|<always_on>0</always_on>|g' \
     /ros2_ws/src/bluerov2/bluerov2_description/urdf/sensors.xacro
 
-# 4. Copia del pacchetto sviluppo2 per pre-compilazione nell'immagine
+# 4. Copy sviluppo2 package to pre-build inside the image
 COPY . /ros2_ws/src/sviluppo2
 
-# 5. Compilazione dell'intero workspace ROS 2 con symlink-install
+# 5. Build the entire ROS 2 workspace with symlink-install
 WORKDIR /ros2_ws
 RUN . /opt/ros/humble/setup.sh \
     && colcon build --symlink-install
 
-# 6. Copia e configurazione entrypoint
+# 6. Copy and configure entrypoint
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

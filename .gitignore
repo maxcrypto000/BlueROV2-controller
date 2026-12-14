@@ -45,6 +45,7 @@ eval_scene_3d.json
 training_curves.png
 benchmark_*.csv
 benchmark_*.png
+!assets/*.png
 
 # Intermediate Checkpoints and Backups
 checkpoint_*.npy

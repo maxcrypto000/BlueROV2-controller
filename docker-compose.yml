@@ -1,6 +1,6 @@
 services:
   # ============================================================================
-  # 1. SIMULATION: Simulatore Gazebo Headless (Open Ocean + Ostacolo)
+  # 1. SIMULATION: Headless Gazebo Simulator (4 parallel arenas, RTF 4.0x)
   # ============================================================================
   simulation:
     build:
@@ -12,8 +12,6 @@ services:
     network_mode: host
     ipc: host
     init: true
-    devices:
-      - /dev/dri:/dev/dri
     environment:
       - ROS_DOMAIN_ID=0
       - ROS_LOCALHOST_ONLY=1
@@ -25,7 +23,7 @@ services:
     command: ros2 launch sviluppo2 open_ocean.launch.py gui:=false rtf:=4.0 num_arenas:=4 camera:=false sensors:=false obstacle:=false
 
   # ============================================================================
-  # 1B. SIMULATION GUI: Simulatore Gazebo 3D Visivo (Finestra su Desktop Remoto)
+  # 1B. SIMULATION GUI: Interactive 3D Gazebo Simulator (1 arena, RTF 1.0x)
   # ============================================================================
   simulation_gui:
     build:
@@ -39,7 +37,7 @@ services:
     devices:
       - /dev/dri:/dev/dri
     environment:
-      - DISPLAY=${DISPLAY:-:10}
+      - DISPLAY=${DISPLAY:-:0}
       - XAUTHORITY=/root/.Xauthority
       - ROS_DOMAIN_ID=0
       - ROS_LOCALHOST_ONLY=1
@@ -48,14 +46,14 @@ services:
     volumes:
       - ./:/ros2_ws/src/sviluppo2
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
-      - /home/max/.Xauthority:/root/.Xauthority:ro
+      - ${XAUTHORITY:-${HOME}/.Xauthority}:/root/.Xauthority:ro
     working_dir: /ros2_ws/src/sviluppo2
     command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=false sensors:=false obstacle:=true num_pillars:=30 
 
   # ============================================================================
-  # 2. EVOLUTION (STADIO 1 — 50 EP): Addestramento neurale da zero su scenari 3D
-  #    unificati (pilastri + bar/overhang/sill + fondale -3.5m).
-  #    Output: best_model_stage1_3d.npy (input dello Stadio 2: evolution_3d_universal)
+  # 2. EVOLUTION (STAGE 1 — 50 EP): Train from scratch on unified 3D scenarios
+  #    (vertical pillars + bar/overhang/sill + seafloor at Z = -3.5 m).
+  #    Output: best_model_stage1_3d.npy (input for Stage 2: evolution_3d_universal)
   # ============================================================================
   evolution:
     build:
@@ -77,11 +75,11 @@ services:
     command: ros2 run sviluppo2 evolution --epochs 50 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --alpha 0.015 --sigma 0.06 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --output best_model_stage1_3d.npy --csv training_log_stage1_3d.csv --checkpoint-out checkpoint_stage1_3d_latest.npy
 
   # ============================================================================
-  # 2A. EVOLUTION 3D UNIVERSAL (STADIO 2 — 30 EP): Fine-tuning da best_model_stage1_3d.npy
-  #     con Domain Randomization del fondale (50% Z=-3.5m, 25% profondo [-7.5,-4.5]m,
-  #     25% mare aperto None) per eliminare lo shortcut learning su Banda 0.
-  #     Output finale: best_model.npy (97.5%/92.0% 3D, 99.5%/97.5% senza fondale).
-  #     (Se interrotto, riprendere cambiando --checkpoint in checkpoint_latest.npy)
+  # 2A. EVOLUTION 3D UNIVERSAL (STAGE 2 — 30 EP): Fine-tuning from best_model_stage1_3d.npy
+  #     with seafloor Domain Randomization (50% Z=-3.5m, 25% deep [-7.5,-4.5]m,
+  #     25% open ocean None) to eliminate Band-0 shortcut learning.
+  #     Final output: best_model.npy (97.5%/92.0% 3D, 99.5%/97.5% open ocean).
+  #     (If interrupted, resume by changing --checkpoint to checkpoint_latest.npy)
   # ============================================================================
   evolution_3d_universal:
     build:
@@ -103,7 +101,7 @@ services:
     command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --alpha 0.010 --sigma 0.045 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --randomize-floor --checkpoint best_model_stage1_3d.npy --output best_model.npy --csv training_log.csv --checkpoint-out checkpoint_latest.npy
 
   # ============================================================================
-  # 3. EVALUATE: Valutazione del miglior modello (genera eval_trajectory.csv/png)
+  # 3. EVALUATE: Single-episode evaluation (saves eval_trajectory.csv / eval_scene_3d.json)
   # ============================================================================
   evaluate:
     build:
@@ -114,8 +112,6 @@ services:
     network_mode: host
     ipc: host
     init: true
-    devices:
-      - /dev/dri:/dev/dri
     environment:
       - ROS_DOMAIN_ID=0
       - ROS_LOCALHOST_ONLY=1
@@ -127,7 +123,7 @@ services:
     command: python3 evaluate_model.py --model best_model.npy --obstacles-3d --hard --seed 11111 --arena 1
 
   # ============================================================================
-  # 3B. BENCHMARK: Valutazione statistica multi-episodio (CSV + PNG + report)
+  # 3B. BENCHMARK: Multi-episode statistical evaluation (CSV + PNG + report)
   # ============================================================================
   benchmark:
     build:
@@ -138,8 +134,6 @@ services:
     network_mode: host
     ipc: host
     init: true
-    devices:
-      - /dev/dri:/dev/dri
     environment:
       - ROS_DOMAIN_ID=0
       - ROS_LOCALHOST_ONLY=1
@@ -151,7 +145,7 @@ services:
     command: python3 benchmark_model.py --model best_model.npy -n 50
 
   # ============================================================================
-  # 4. SHELL: Terminale interattivo per comandi ROS 2 manuali o test
+  # 4. SHELL: Interactive terminal for manual ROS 2 commands or offline tests
   # ============================================================================
   shell:
     build:
@@ -161,8 +155,6 @@ services:
     container_name: bluerov2_shell
     network_mode: host
     ipc: host
-    devices:
-      - /dev/dri:/dev/dri
     environment:
       - ROS_DOMAIN_ID=0
       - ROS_LOCALHOST_ONLY=1

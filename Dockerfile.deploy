@@ -1,7 +1,7 @@
 # ==============================================================================
-# Dockerfile.deploy — Immagine leggera per SOLO DEPLOYMENT (RealEpisodeRunner)
-# ROS 2 Humble ros-base + NumPy + messaggi ROS standard (ZERO Gazebo, ZERO X11,
-# ZERO OpenCV/Matplotlib, ZERO dipendenze di training).
+# Dockerfile.deploy — Lightweight image for DEPLOYMENT ONLY (RealEpisodeRunner)
+# ROS 2 Humble ros-base + NumPy + standard ROS messages (ZERO Gazebo, ZERO X11,
+# ZERO OpenCV/Matplotlib, ZERO training dependencies).
 # ==============================================================================
 
 FROM ros:humble-ros-base
@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Copia solo il runtime del controllore, il modello addestrato e gli esempi
+# Copy only the controller runtime, trained model, maps, and examples
 COPY sviluppo2/ /app/sviluppo2/
 COPY examples/ /app/examples/
 COPY maps/ /app/maps/
