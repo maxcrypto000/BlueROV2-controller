@@ -16,7 +16,11 @@ if REPO_ROOT not in sys.path:
 
 from sviluppo2.point_cloud import encode_point_cloud_spherical
 from sviluppo2.real_runner import RealEpisodeRunner, save_real_trajectory_csv
-from examples.bluerov2_sonar_example import laserscan_to_body_points, load_map_file
+from examples.bluerov2_sonar_example import (
+    PointCloudSlidingWindow,
+    laserscan_to_body_points,
+    load_map_file,
+)
 
 
 class _DummySensorRunner(RealEpisodeRunner):
@@ -43,6 +47,7 @@ def test_laserscan_conversion():
     ranges = np.full(360, np.inf, dtype=np.float64)
     ranges[0] = 2.0
     ranges[90] = 0.15  # below deadband 0.25m -> must be filtered
+    ranges[180] = 0.30  # rear ray hitting ROV hull at x=-0.04, y=0.0, z=0.16 -> must be filtered
 
     pts_2d = laserscan_to_body_points(
         ranges=ranges,
@@ -54,7 +59,7 @@ def test_laserscan_conversion():
         extrude_3d=False,
     )
     assert pts_2d.shape == (1, 3)
-    assert np.allclose(pts_2d[0], [2.135, -0.108, 0.118], atol=1e-5)
+    assert np.allclose(pts_2d[0], [2.26, 0.0, 0.16], atol=1e-5)
 
     g2 = encode_point_cloud_spherical(pts_2d)
     assert g2[0:24].max() == 0.0 and g2[24] > 0.35 and g2[48:72].max() == 0.0
@@ -149,9 +154,69 @@ def test_real_runner_observations_and_csv():
     assert len(m['obstacles']) == 6 and len(m['boxes']) == 9 and m['floor_z'] == -3.5
 
 
+def test_nodding_sonar_tilt_and_sliding_window():
+    ranges = np.full(360, np.inf, dtype=np.float64)
+    ranges[0] = 2.0  # straight ahead hit in sonar frame
+
+    # 1. Positive tilt (+35 deg) pitches forward beam downward into Band 0 ([-45, -12] deg)
+    pts_down = laserscan_to_body_points(
+        ranges=ranges,
+        angle_min=0.0,
+        angle_increment=np.radians(1.0),
+        range_min=0.1,
+        range_max=20.0,
+        tilt_rad=np.radians(35.0),
+    )
+    assert pts_down.shape == (1, 3) and pts_down[0, 2] < -0.9
+    g_down = encode_point_cloud_spherical(pts_down)
+    assert g_down[0:24].max() > 0.35 and g_down[24:72].max() == 0.0
+
+    # 2. Negative tilt (-35 deg) pitches forward beam upward into Band 2 ([+12, +45] deg)
+    pts_up = laserscan_to_body_points(
+        ranges=ranges,
+        angle_min=0.0,
+        angle_increment=np.radians(1.0),
+        range_min=0.1,
+        range_max=20.0,
+        tilt_rad=-np.radians(35.0),
+    )
+    assert pts_up.shape == (1, 3) and pts_up[0, 2] > 1.0
+    g_up = encode_point_cloud_spherical(pts_up)
+    assert g_up[48:72].max() > 0.30 and g_up[0:48].max() == 0.0
+
+    # 3. Sliding-window combines sequential tilted scans into one 3D cloud covering Band 0 + Band 2
+    mem = PointCloudSlidingWindow(window_sec=3.5, max_world_z=-0.15)
+    pos = np.array([0.0, 0.0, -2.0], dtype=np.float64)
+    quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
+    mem.add_scan(t_sec=1.0, pts_body=pts_down, pos_world=pos, quat_world=quat)
+    mem.add_scan(t_sec=2.0, pts_body=pts_up, pos_world=pos, quat_world=quat)
+    # Surface reflection at z_world=0.0 from pos_z=-2.0 (z_body=+2.0) must be filtered out
+    pts_surface = np.array([[1.5, 0.0, 2.0]], dtype=np.float32)
+    mem.add_scan(t_sec=2.1, pts_body=pts_surface, pos_world=pos, quat_world=quat)
+
+    combined = mem.get_body_cloud(t_now=2.2, pos_world=pos, quat_world=quat)
+    assert combined.shape == (2, 3)  # surface hit excluded, underwater overhang (z_world=-0.735) kept
+    g_both = encode_point_cloud_spherical(combined)
+    assert g_both[0:24].max() > 0.30 and g_both[48:72].max() > 0.30
+
+    # Explicit water_plane check from Z=-1.0: hit at Z=0.0 rejected, underwater overhang at Z=-0.5 kept
+    mem2 = PointCloudSlidingWindow(window_sec=3.5, max_world_z=-0.15)
+    pos1 = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    mem2.add_scan(t_sec=1.0, pts_body=np.array([[1.5, 0.0, 1.0]], dtype=np.float32), pos_world=pos1, quat_world=quat)
+    assert mem2.get_body_cloud(t_now=1.1, pos_world=pos1, quat_world=quat).shape == (0, 3)
+    mem2.add_scan(t_sec=1.2, pts_body=np.array([[1.5, 0.0, 0.5]], dtype=np.float32), pos_world=pos1, quat_world=quat)
+    kept = mem2.get_body_cloud(t_now=1.3, pos_world=pos1, quat_world=quat)
+    assert kept.shape == (1, 3) and encode_point_cloud_spherical(kept)[48:72].max() > 0.35
+
+    # First scan expires cleanly after window_sec=3.5
+    after_exp = mem.get_body_cloud(t_now=4.6, pos_world=pos, quat_world=quat)
+    assert after_exp.shape == (1, 3) and after_exp[0, 2] > 1.0
+
+
 def main():
     test_laserscan_conversion()
     test_real_runner_observations_and_csv()
+    test_nodding_sonar_tilt_and_sliding_window()
     print('[PASS] All RealEpisodeRunner & sonar example unit tests passed!')
 
 

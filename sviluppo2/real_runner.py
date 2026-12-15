@@ -170,6 +170,24 @@ class RealEpisodeRunner(SensorNode):
             raise ValueError(f"Expected observation shape ({self.nn.input_size},), got {obs.shape}")
         return obs
 
+    def pre_rollout_hook(
+        self,
+        has_sim_clock: bool,
+        clock,
+        control_freq: float,
+        verbose: bool,
+    ) -> None:
+        """Optional hook called after /clock sync and before the navigation rollout loop."""
+        pass
+
+    def on_control_step(self, elapsed_s: float) -> None:
+        """Optional hook called on each control step right after sending thruster commands."""
+        pass
+
+    def post_rollout_hook(self) -> None:
+        """Optional hook called inside finally after stopping thrusters at rollout end."""
+        pass
+
     # --------------------------------------------------------------------------
     # Visualization & Deployment Rollout Loop
     # --------------------------------------------------------------------------
@@ -279,6 +297,10 @@ class RealEpisodeRunner(SensorNode):
         self.publish_target_marker(target_world, threshold=target_threshold)
 
         try:
+            self.pre_rollout_hook(has_sim_clock, clock, control_freq, verbose)
+            sim_start_ns = clock.now().nanoseconds if has_sim_clock else 0
+            wall_start = time.time()
+
             while step < max_steps and rclpy.ok():
                 step_wall_start = time.time()
                 if has_sim_clock:
@@ -324,6 +346,7 @@ class RealEpisodeRunner(SensorNode):
                 self.motion.send_cmd(surge, sway, heave, yaw)
 
                 elapsed_sim = (clock.now().nanoseconds - sim_start_ns) * 1e-9 if has_sim_clock else (time.time() - wall_start)
+                self.on_control_step(elapsed_sim)
                 trajectory.append([
                     float(elapsed_sim),
                     float(self.pos_world[0]),
@@ -357,6 +380,7 @@ class RealEpisodeRunner(SensorNode):
                 self.get_logger().info("[ABORTED] Ctrl+C received — stopping thrusters cleanly.")
         finally:
             self.motion.stop()
+            self.post_rollout_hook()
 
         final_dist = float(np.linalg.norm(target_world - self.pos_world))
         elapsed_wall = time.time() - wall_start
