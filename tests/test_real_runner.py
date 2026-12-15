@@ -107,6 +107,19 @@ def test_real_runner_observations_and_csv():
         r2.quat_world = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         obs2 = r2.get_real_observation(target)
         assert obs2.shape == (80,) and abs(obs2[24] - 0.75) < 1e-9
+
+        # Floor guard triggers immediately when ROV starts at/below floor_breach_z
+        r2.pos_world = np.array([0.0, 0.0, -3.35], dtype=np.float64)
+        r2.has_odom = True
+        r2.motion.wrench_pub.get_subscription_count = lambda: 1
+        res_floor = r2.run_real_episode(
+            target_pos=target,
+            max_duration=2.0,
+            floor_breach_z=-3.30,
+            verbose=False,
+        )
+        assert res_floor['floor_breach'] is True and res_floor['reached_target'] is False
+        assert res_floor['steps_taken'] == 0
         r2.destroy_node()
     finally:
         if rclpy.ok():

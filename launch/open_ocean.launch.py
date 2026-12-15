@@ -145,11 +145,14 @@ def generate_world_sdf(
     </model>""")
 
             pillars_xml.append("""
-    <!-- Visual-only Seafloor Plane (hidden at z=-100 unless 3D obstacles mode is active) -->
+    <!-- Seafloor Plane (hidden at z=-100 unless 3D obstacles mode is active) -->
     <model name="seafloor_plane">
       <static>true</static>
       <pose>0.0 0.0 -100.0 0 0 0</pose>
       <link name="floor_link">
+        <collision name="floor_collision">
+          <geometry><box><size>50.0 50.0 0.04</size></box></geometry>
+        </collision>
         <visual name="floor_visual">
           <geometry><box><size>50.0 50.0 0.04</size></box></geometry>
           <material>

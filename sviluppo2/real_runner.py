@@ -205,6 +205,7 @@ class RealEpisodeRunner(SensorNode):
         control_freq: float = 10.0,
         target_threshold: float = 0.55,
         surface_breach_z: Optional[float] = -0.05,
+        floor_breach_z: Optional[float] = None,
         sensor_wait_timeout: float = 10.0,
         save_csv: Optional[str] = None,
         verbose: bool = True,
@@ -215,8 +216,9 @@ class RealEpisodeRunner(SensorNode):
         Stopping conditions:
           1. Target reached (`distance < target_threshold`)
           2. Optional surface safety guard (`z >= surface_breach_z`, set None to disable)
-          3. Timeout (`max_duration` seconds)
-          4. Manual Ctrl+C (thrusters are always stopped cleanly in `finally`)
+          3. Optional seafloor safety guard (`z <= floor_breach_z`, set None to disable)
+          4. Timeout (`max_duration` seconds)
+          5. Manual Ctrl+C (thrusters are always stopped cleanly in `finally`)
         """
         if weights is not None:
             self.nn.set_weights_flat(np.asarray(weights, dtype=np.float64))
@@ -262,6 +264,7 @@ class RealEpisodeRunner(SensorNode):
         min_dist = initial_dist
         reached_target = False
         surface_breach = False
+        floor_breach = False
         aborted = False
         trajectory = []
         commands = []
@@ -297,12 +300,20 @@ class RealEpisodeRunner(SensorNode):
                         self.get_logger().info(f"[TARGET REACHED] Step {step} | Dist={curr_dist:.2f}m")
                     break
 
-                # 2. Optional surface safety guard
+                # 2. Optional surface & seafloor safety guards
                 if surface_breach_z is not None and self.pos_world[2] >= float(surface_breach_z):
                     surface_breach = True
                     if verbose:
                         self.get_logger().warn(
                             f"[SURFACE GUARD] Step {step} | Z={self.pos_world[2]:.2f}m >= {surface_breach_z:.2f}m — stopping."
+                        )
+                    break
+
+                if floor_breach_z is not None and self.pos_world[2] <= float(floor_breach_z):
+                    floor_breach = True
+                    if verbose:
+                        self.get_logger().warn(
+                            f"[FLOOR GUARD] Step {step} | Z={self.pos_world[2]:.2f}m <= {floor_breach_z:.2f}m — stopping."
                         )
                     break
 
@@ -359,7 +370,15 @@ class RealEpisodeRunner(SensorNode):
                 self.get_logger().info(f"[CSV] Trajectory saved to: {save_csv} ({len(traj_arr)} steps)")
 
         if verbose:
-            status = 'SUCCESS' if reached_target else ('SURFACE_GUARD' if surface_breach else ('ABORTED' if aborted else 'TIMEOUT'))
+            status = (
+                'SUCCESS' if reached_target else (
+                    'SURFACE_GUARD' if surface_breach else (
+                        'FLOOR_GUARD' if floor_breach else (
+                            'ABORTED' if aborted else 'TIMEOUT'
+                        )
+                    )
+                )
+            )
             self.get_logger().info(
                 f"<<< [REAL RUN COMPLETE] Status={status} | Steps={step}/{max_steps} | "
                 f"FinalDist={final_dist:.2f}m (Min={min_dist:.2f}m) | Time={elapsed_sim:.1f}s"
@@ -368,6 +387,7 @@ class RealEpisodeRunner(SensorNode):
         return {
             'reached_target': bool(reached_target),
             'surface_breach': bool(surface_breach),
+            'floor_breach': bool(floor_breach),
             'aborted': bool(aborted),
             'initial_dist': float(initial_dist),
             'min_dist': float(min_dist),

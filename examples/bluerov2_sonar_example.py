@@ -220,6 +220,8 @@ def main():
     parser.add_argument('--min-range', type=float, default=0.25, help='Hull deadband filter (m)')
     parser.add_argument('--extrude-3d', action='store_true', help='Replicate 2D hits across all 3 elevation bands')
     parser.add_argument('--no-surface-guard', action='store_true', help='Disable Z >= -0.05m surface stop')
+    parser.add_argument('--floor-guard', type=float, default=None, help='Minimum safe depth Z (m); defaults to map floor_z + 0.20m when --map defines floor_z')
+    parser.add_argument('--no-floor-guard', action='store_true', help='Disable seafloor depth stop even when --map defines floor_z')
     parser.add_argument('--real-hardware', action='store_true', help='Disable use_sim_time for physical ROV')
     parser.add_argument('--save-csv', type=str, default=None, help='Optional trajectory CSV path')
     args = parser.parse_args()
@@ -245,6 +247,16 @@ def main():
         effective_duration = float(custom_map['duration'])
     else:
         effective_duration = 45.0
+
+    if args.no_floor_guard:
+        effective_floor_guard = None
+    elif args.floor_guard is not None:
+        effective_floor_guard = float(args.floor_guard)
+    elif custom_map is not None and custom_map['floor_z'] is not None:
+        # 0.20 m margin above seafloor_plane matches ROV hull half-height so guard triggers before resting on collider
+        effective_floor_guard = float(custom_map['floor_z']) + 0.20
+    else:
+        effective_floor_guard = None
 
     rclpy.init()
     runner = BlueROV2SonarRunner(
@@ -276,6 +288,7 @@ def main():
             target_pos=effective_target,
             max_duration=effective_duration,
             surface_breach_z=None if args.no_surface_guard else -0.05,
+            floor_breach_z=effective_floor_guard,
             save_csv=None if (args.save_csv and custom_map is not None) else args.save_csv,
             verbose=True,
         )
