@@ -25,6 +25,7 @@ from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
 from sviluppo2.point_cloud import (
     DEFAULT_PILLAR_RADIUS,
+    GimbalSonarSimulator,
     compute_synthetic_spherical_obs,
     point_to_boxes_surface_dist,
 )
@@ -279,11 +280,15 @@ def compute_fitness_metrics(
     total_jerk: float = 0.0,
     energy_weight: float = 0.005,
     jerk_weight: float = 0.0,
+    path_length_m: Optional[float] = None,
+    spl_weight: float = 0.0,
+    time_bonus_weight: float = 100.0,
 ) -> Dict[str, Any]:
     """
     Computes scalar episode fitness and telemetry:
-      F = progress_reward + target_bonus + time_bonus - energy_weight * total_energy
-          - jerk_weight * total_jerk + collision_penalty - proximity_penalty
+      F = progress_reward + target_bonus + time_bonus + spl_bonus
+          - energy_weight * total_energy - jerk_weight * total_jerk
+          + collision_penalty - proximity_penalty
     """
     progress_reward = (
         accumulated_progress if accumulated_progress is not None else 150.0 * (initial_dist - final_dist)
@@ -292,7 +297,12 @@ def compute_fitness_metrics(
     any_crash = bool(collision or surface_breach)
 
     target_bonus = 1000.0 if safe_reached else 0.0
-    time_bonus = 100.0 * (1.0 - steps_taken / max_steps) if safe_reached else 0.0
+    time_bonus = float(time_bonus_weight) * (1.0 - steps_taken / max_steps) if safe_reached else 0.0
+    spl_bonus = (
+        float(spl_weight) * (float(initial_dist) / max(float(path_length_m), float(initial_dist), 1e-6))
+        if (safe_reached and float(spl_weight) > 0.0 and path_length_m is not None and float(initial_dist) > 1e-6)
+        else 0.0
+    )
     collision_penalty = -500.0 if any_crash else 0.0
     prox_penalty = -abs(float(proximity_penalty))
     energy_penalty = -abs(float(energy_weight)) * float(total_energy)
@@ -302,6 +312,7 @@ def compute_fitness_metrics(
         progress_reward
         + target_bonus
         + time_bonus
+        + spl_bonus
         + energy_penalty
         + jerk_penalty
         + collision_penalty
@@ -313,6 +324,8 @@ def compute_fitness_metrics(
         'progress_reward': float(progress_reward),
         'target_bonus': float(target_bonus),
         'time_bonus': float(time_bonus),
+        'spl_bonus': float(spl_bonus),
+        'path_length_m': float(path_length_m) if path_length_m is not None else 0.0,
         'collision_penalty': float(collision_penalty),
         'proximity_penalty': float(prox_penalty),
         'energy_penalty': float(energy_penalty),
@@ -348,6 +361,11 @@ class EpisodeRunner(SensorNode):
         pillar_prefix: str = 'obstacle_pillar',
         teleport_gazebo_obstacles: bool = True,
         max_pillars: int = 6,
+        gimbal_sonar: bool = False,
+        gimbal_nod_deg: float = 35.0,
+        gimbal_nod_freq: float = 0.5,
+        gimbal_memory_sec: float = 3.5,
+        gimbal_warmup_sec: float = 2.0,
     ):
         super().__init__(
             node_name=node_name,
@@ -357,6 +375,21 @@ class EpisodeRunner(SensorNode):
         self.pillar_prefix = pillar_prefix
         self.teleport_gazebo_obstacles = bool(teleport_gazebo_obstacles)
         self.max_pillars = max(1, int(max_pillars))
+        self.gimbal_sonar = bool(gimbal_sonar)
+        self.gimbal_nod_deg = float(gimbal_nod_deg)
+        self.gimbal_nod_freq = float(gimbal_nod_freq)
+        self.gimbal_memory_sec = float(gimbal_memory_sec)
+        self.gimbal_warmup_sec = float(gimbal_warmup_sec)
+        self.gimbal_sim = (
+            GimbalSonarSimulator(
+                nod_deg=self.gimbal_nod_deg,
+                nod_freq=self.gimbal_nod_freq,
+                memory_sec=self.gimbal_memory_sec,
+                warmup_sec=self.gimbal_warmup_sec,
+            )
+            if self.gimbal_sonar
+            else None
+        )
 
         # Policy MLP: 80 inputs (72 spherical grid + 8 nav) -> 32 hidden -> 4 outputs
         self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
@@ -384,9 +417,15 @@ class EpisodeRunner(SensorNode):
             self.create_client(SetEntityPose, '/world/ocean/set_pose') if SetEntityPose is not None else None
         )
 
+        gimbal_tag = (
+            f', gimbal=+/-{self.gimbal_nod_deg:.0f}deg@{self.gimbal_nod_freq:.2f}Hz/'
+            f'mem{self.gimbal_memory_sec:.1f}s/warm{self.gimbal_warmup_sec:.1f}s'
+            if self.gimbal_sonar
+            else ''
+        )
         self.get_logger().info(
             f'=== [EpisodeRunner:{self.namespace}] 3D Synthetic Ready '
-            f'({self.nn.input_size}->{self.nn.hidden_size}->4, teleport_obs={self.teleport_gazebo_obstacles}) ==='
+            f'({self.nn.input_size}->{self.nn.hidden_size}->4, teleport_obs={self.teleport_gazebo_obstacles}{gimbal_tag}) ==='
         )
 
     def get_synthetic_3d_observation(
@@ -398,22 +437,38 @@ class EpisodeRunner(SensorNode):
         rng: Optional[Any] = None,
         boxes_world: Optional[np.ndarray] = None,
         floor_z: Optional[float] = None,
+        sim_time_sec: float = 0.0,
     ) -> np.ndarray:
         """Builds the 80-dim observation: 72 spherical proximity cells + 8 nav features."""
         obs_arr = self.obstacles_world if obstacles_world is None else obstacles_world
         boxes_arr = self.boxes_world if boxes_world is None else boxes_world
+        boxes_arg = boxes_arr if (boxes_arr is not None and len(boxes_arr) > 0) else None
         eff_floor = self.floor_z if floor_z is None else floor_z
-        grid_72, _ = compute_synthetic_spherical_obs(
-            pos_local=self.pos_world,
-            quat_world=self.quat_world,
-            obstacles_local=obs_arr,
-            range_max=self.default_range_max,
-            noise_std=noise_std,
-            dropout_prob=dropout_prob,
-            rng=rng,
-            boxes_local=boxes_arr if (boxes_arr is not None and len(boxes_arr) > 0) else None,
-            floor_z=eff_floor,
-        )
+        if self.gimbal_sim is not None:
+            grid_72, _ = self.gimbal_sim.step_and_encode(
+                t_sec=sim_time_sec,
+                pos_local=self.pos_world,
+                quat_world=self.quat_world,
+                obstacles_local=obs_arr,
+                boxes_local=boxes_arg,
+                floor_z=eff_floor,
+                range_max=self.default_range_max,
+                noise_std=noise_std,
+                dropout_prob=dropout_prob,
+                rng=rng,
+            )
+        else:
+            grid_72, _ = compute_synthetic_spherical_obs(
+                pos_local=self.pos_world,
+                quat_world=self.quat_world,
+                obstacles_local=obs_arr,
+                range_max=self.default_range_max,
+                noise_std=noise_std,
+                dropout_prob=dropout_prob,
+                rng=rng,
+                boxes_local=boxes_arg,
+                floor_z=eff_floor,
+            )
         nav_obs = self.get_nav_observation(target_world)
         return np.concatenate([grid_72, nav_obs]).astype(np.float64)
 
@@ -525,6 +580,10 @@ class EpisodeRunner(SensorNode):
         box_obstacles: Optional[Union[np.ndarray, List]] = None,
         box_types: Optional[List[str]] = None,
         floor_z: Optional[float] = None,
+        danger_zone_surf: float = 0.65,
+        prox_scale: float = 1.0,
+        spl_weight: float = 0.0,
+        time_bonus_weight: float = 100.0,
     ) -> Dict[str, Any]:
         """Runs a 10 Hz closed-loop episode towards target_pos avoiding pillars and optional 3D boxes."""
         if weights is not None:
@@ -591,16 +650,31 @@ class EpisodeRunner(SensorNode):
         if np.linalg.norm(self.pos_world[:2]) > 0.8:
             self.pos_world = np.array([0.0, 0.0, -1.0], dtype=np.float64)
 
+        if self.gimbal_sim is not None:
+            self.gimbal_sim.reset(
+                pos_local=self.pos_world,
+                quat_world=self.quat_world,
+                obstacles_local=self.obstacles_world,
+                boxes_local=self.boxes_world if len(self.boxes_world) > 0 else None,
+                floor_z=self.floor_z,
+                range_max=self.default_range_max,
+                noise_std=sensor_noise_std,
+                dropout_prob=sensor_dropout_prob,
+                rng=rng,
+            )
+
         initial_dist = float(np.linalg.norm(self.target_world - self.pos_world))
         prev_dist = initial_dist
         min_dist = initial_dist
+        prev_pos = self.pos_world.copy()
+        path_length_m = 0.0
         accumulated_progress = 0.0
         accumulated_proximity_penalty = 0.0
 
         # Obstacle, surface & optional seafloor safety boundaries
-        # Unified surface clearance: ROV hull half-size = 0.24 m, repulsive cushion = 0.65 m
-        # (for r=0.30 m pillars, corresponds exactly to 0.54 m hard collision & 0.95 m danger zone)
-        danger_zone_surf = 0.65
+        # Unified surface clearance: ROV hull half-size = 0.24 m, repulsive cushion = danger_zone_surf
+        danger_zone_surf = float(danger_zone_surf)
+        prox_scale = float(prox_scale)
         hard_collision_surf = 0.24
         surface_warning_z = -0.25
         surface_breach_z = -0.05
@@ -651,6 +725,8 @@ class EpisodeRunner(SensorNode):
                 rclpy.spin_once(self, timeout_sec=0.0)
 
             curr_dist = float(np.linalg.norm(self.target_world - self.pos_world))
+            path_length_m += float(np.linalg.norm(self.pos_world - prev_pos))
+            prev_pos = self.pos_world.copy()
             accumulated_progress += 150.0 * (prev_dist - curr_dist)
             prev_dist = curr_dist
             if curr_dist < min_dist:
@@ -675,13 +751,13 @@ class EpisodeRunner(SensorNode):
             if nearest_surf < danger_zone_surf and curr_dist > 0.60:
                 penetration = min(
                     1.0,
-                    max(0.0, (danger_zone_surf - nearest_surf) / (danger_zone_surf - hard_collision_surf)),
+                    max(0.0, (danger_zone_surf - nearest_surf) / max(danger_zone_surf - hard_collision_surf, 1e-6)),
                 )
-                accumulated_proximity_penalty += 10.0 * (penetration ** 2)
+                accumulated_proximity_penalty += prox_scale * 10.0 * (penetration ** 2)
                 if prev_surf_dists.size == surf_dists.size and nearest_idx >= 0:
                     step_obs_closing = float(prev_surf_dists[nearest_idx] - nearest_surf)
                     if step_obs_closing > 0.0:
-                        accumulated_proximity_penalty += 50.0 * step_obs_closing
+                        accumulated_proximity_penalty += prox_scale * 50.0 * step_obs_closing
             prev_surf_dists = surf_dists.copy()
 
             # 3. Soft surface/seafloor warnings & hard boundary breaches
@@ -736,6 +812,7 @@ class EpisodeRunner(SensorNode):
                 rng=rng,
                 boxes_world=self.boxes_world,
                 floor_z=self.floor_z,
+                sim_time_sec=step * dt,
             )
             actions = self.nn.forward(obs)
             surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
@@ -806,6 +883,9 @@ class EpisodeRunner(SensorNode):
             total_jerk=total_jerk,
             energy_weight=energy_weight,
             jerk_weight=jerk_weight,
+            path_length_m=path_length_m,
+            spl_weight=spl_weight,
+            time_bonus_weight=time_bonus_weight,
         )
         fitness_dict['trajectory'] = np.array(trajectory)
         fitness_dict['commands'] = np.array(commands)

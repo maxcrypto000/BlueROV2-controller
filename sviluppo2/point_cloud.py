@@ -10,7 +10,8 @@ Stage 2: Permutation-invariant 3x24 spherical grid encoder (72 continuous hyperb
 This module is strictly pure NumPy (zero ROS/rclpy/cv_bridge dependencies).
 """
 
-from typing import Any, Optional, Sequence, Tuple
+from collections import deque
+from typing import Any, Deque, Optional, Sequence, Tuple
 import numpy as np
 
 
@@ -26,6 +27,7 @@ DEFAULT_NONLINEAR_SCALE: float = 1.5
 DEFAULT_PILLAR_RADIUS: float = 0.30
 DEFAULT_PILLAR_HEIGHT: float = 5.0
 DEFAULT_FLOOR_Z: float = -3.50
+PING360_OFFSET: Tuple[float, float, float] = (0.0, 0.0, 0.35)
 
 
 def point_to_boxes_surface_dist(pos_local: np.ndarray, boxes_local: Optional[np.ndarray]) -> np.ndarray:
@@ -525,3 +527,243 @@ def compute_synthetic_spherical_obs(
         nonlinear_scale=nonlinear_scale,
     )
     return grid, points_body
+
+
+def build_planar_sonar_rays(num_rays: int = 72) -> np.ndarray:
+    """
+    Builds unit ray directions in a planar 360-degree sensor XY plane [cos(a), sin(a), 0].
+    Returns an array of shape (num_rays, 3) with dtype float64.
+    """
+    angles = np.linspace(0.0, 2.0 * np.pi, int(num_rays), endpoint=False, dtype=np.float64)
+    return np.column_stack((np.cos(angles), np.sin(angles), np.zeros_like(angles))).astype(np.float64)
+
+
+def rotate_planar_rays_gimbal(
+    planar_rays: np.ndarray,
+    tilt_rad: float,
+    roll_rad: float,
+) -> np.ndarray:
+    """
+    Rotates planar sensor ray directions (M, 3) by R_x(roll_rad) @ R_y(tilt_rad)
+    into `base_link` body frame, matching `laserscan_to_body_points`.
+    """
+    rays = np.asarray(planar_rays, dtype=np.float64)
+    x_s = rays[:, 0]
+    y_s = rays[:, 1]
+    c_t, s_t = float(np.cos(tilt_rad)), float(np.sin(tilt_rad))
+    c_r, s_r = float(np.cos(roll_rad)), float(np.sin(roll_rad))
+    x = x_s * c_t
+    y = y_s * c_r + x_s * s_t * s_r
+    z = y_s * s_r - x_s * s_t * c_r
+    return np.column_stack((x, y, z)).astype(np.float64)
+
+
+class PointCloudSlidingWindow:
+    """
+    Temporal sliding-window point cloud memory in world frame.
+    Accumulates 2D sonar scans swept across changing nodding-joint / ROV poses and
+    reprojects valid points back into the current `base_link` frame.
+    """
+
+    def __init__(self, window_sec: float = 3.5, max_world_z: Optional[float] = -0.15):
+        self.window_sec = max(0.0, float(window_sec))
+        self.max_world_z = float(max_world_z) if max_world_z is not None else None
+        self._buffer: Deque[Tuple[float, np.ndarray]] = deque()
+
+    def clear(self) -> None:
+        self._buffer.clear()
+
+    def _prune(self, t_now: float) -> None:
+        cutoff = float(t_now) - self.window_sec
+        while self._buffer and self._buffer[0][0] < cutoff:
+            self._buffer.popleft()
+
+    def add_scan(
+        self,
+        t_sec: float,
+        pts_body: np.ndarray,
+        pos_world: np.ndarray,
+        quat_world: np.ndarray,
+    ) -> None:
+        self._prune(t_sec)
+        pts = np.asarray(pts_body, dtype=np.float64)
+        if pts.size == 0:
+            return
+        pts = pts.reshape(-1, 3)
+        R = quat_to_rot_matrix(
+            float(quat_world[0]), float(quat_world[1]), float(quat_world[2]), float(quat_world[3])
+        )
+        pts_world = pts @ R.T + np.asarray(pos_world, dtype=np.float64).reshape(1, 3)
+        if self.max_world_z is not None:
+            pts_world = pts_world[pts_world[:, 2] < self.max_world_z]
+            if pts_world.size == 0:
+                return
+        self._buffer.append((float(t_sec), pts_world.astype(np.float32)))
+
+    def get_body_cloud(
+        self,
+        t_now: float,
+        pos_world: np.ndarray,
+        quat_world: np.ndarray,
+    ) -> np.ndarray:
+        self._prune(t_now)
+        if not self._buffer:
+            return np.empty((0, 3), dtype=np.float32)
+        all_world = np.vstack([entry[1] for entry in self._buffer]).astype(np.float64)
+        R = quat_to_rot_matrix(
+            float(quat_world[0]), float(quat_world[1]), float(quat_world[2]), float(quat_world[3])
+        )
+        rel_world = all_world - np.asarray(pos_world, dtype=np.float64).reshape(1, 3)
+        return (rel_world @ R).astype(np.float32)
+
+
+class GimbalSonarSimulator:
+    """
+    Pure-NumPy simulator of a 2-DOF precessing planar sonar gimbal + temporal
+    sliding-window 3D point cloud memory matching Gazebo's Ping360 sweep pipeline.
+    """
+
+    def __init__(
+        self,
+        nod_deg: float = 35.0,
+        nod_freq: float = 0.5,
+        scan_freq: float = 5.0,
+        memory_sec: float = 3.5,
+        warmup_sec: float = 2.0,
+        num_rays: int = 72,
+        sensor_offset: Tuple[float, float, float] = PING360_OFFSET,
+        max_world_z: Optional[float] = -0.15,
+    ):
+        self.nod_deg = float(np.clip(nod_deg, 0.0, 45.0))
+        self.nod_freq = float(nod_freq)
+        self.scan_freq = max(1e-3, float(scan_freq))
+        self.memory_sec = max(0.0, float(memory_sec))
+        self.warmup_sec = max(0.0, float(warmup_sec))
+        self.num_rays = int(num_rays)
+        self._offset_vec = np.asarray(sensor_offset, dtype=np.float64).reshape(3)
+        self._planar_rays = build_planar_sonar_rays(self.num_rays)
+        self._window = PointCloudSlidingWindow(window_sec=self.memory_sec, max_world_z=max_world_z)
+        self._last_scan_t = -1e9
+        self._phase_rad = 0.0
+
+    def _scan_once(
+        self,
+        t_sec: float,
+        pos_local: np.ndarray,
+        quat_world: np.ndarray,
+        obstacles_local: Optional[np.ndarray],
+        boxes_local: Optional[np.ndarray] = None,
+        floor_z: Optional[float] = None,
+        range_min: float = DEFAULT_RANGE_MIN,
+        range_max: float = DEFAULT_RANGE_MAX,
+        noise_std: float = 0.0,
+        dropout_prob: float = 0.0,
+        rng: Optional[Any] = None,
+    ) -> None:
+        amp = float(np.radians(self.nod_deg))
+        angle = 2.0 * np.pi * self.nod_freq * float(t_sec) + self._phase_rad
+        tilt_rad = amp * float(np.sin(angle))
+        roll_rad = amp * float(np.cos(angle))
+
+        dirs_body = rotate_planar_rays_gimbal(self._planar_rays, tilt_rad, roll_rad)
+        q = np.asarray(quat_world, dtype=np.float64)
+        R = quat_to_rot_matrix(float(q[0]), float(q[1]), float(q[2]), float(q[3]))
+        pos_sensor = np.asarray(pos_local, dtype=np.float64) + (R @ self._offset_vec)
+
+        pts_sensor = raycast_scene_point_cloud(
+            pos_local=pos_sensor,
+            quat_world=quat_world,
+            obstacles_local=obstacles_local,
+            boxes_local=boxes_local,
+            floor_z=floor_z,
+            range_min=range_min,
+            range_max=range_max,
+            ray_dirs_body=dirs_body,
+            noise_std=noise_std,
+            dropout_prob=dropout_prob,
+            rng=rng,
+        )
+        if pts_sensor.size > 0:
+            pts_body = pts_sensor.astype(np.float64) + self._offset_vec.reshape(1, 3)
+            in_hull = (
+                (np.abs(pts_body[:, 0]) < 0.27)
+                & (np.abs(pts_body[:, 1]) < 0.22)
+                & (np.abs(pts_body[:, 2]) < 0.18)
+            )
+            pts_body = pts_body[~in_hull].astype(np.float32)
+        else:
+            pts_body = np.empty((0, 3), dtype=np.float32)
+
+        self._window.add_scan(float(t_sec), pts_body, pos_local, quat_world)
+
+    def reset(
+        self,
+        pos_local: np.ndarray,
+        quat_world: np.ndarray,
+        obstacles_local: Optional[np.ndarray],
+        boxes_local: Optional[np.ndarray] = None,
+        floor_z: Optional[float] = None,
+        range_min: float = DEFAULT_RANGE_MIN,
+        range_max: float = DEFAULT_RANGE_MAX,
+        noise_std: float = 0.0,
+        dropout_prob: float = 0.0,
+        rng: Optional[Any] = None,
+    ) -> None:
+        self._window.clear()
+        self._last_scan_t = -1e9
+        self._phase_rad = float(rng.uniform(0.0, 2.0 * np.pi)) if rng is not None else 0.0
+        n_warm = int(round(self.warmup_sec * self.scan_freq))
+        for k in range(n_warm):
+            t_warm = -float(n_warm - k) / self.scan_freq
+            self._scan_once(
+                t_sec=t_warm,
+                pos_local=pos_local,
+                quat_world=quat_world,
+                obstacles_local=obstacles_local,
+                boxes_local=boxes_local,
+                floor_z=floor_z,
+                range_min=range_min,
+                range_max=range_max,
+                noise_std=noise_std,
+                dropout_prob=dropout_prob,
+                rng=rng,
+            )
+
+    def step_and_encode(
+        self,
+        t_sec: float,
+        pos_local: np.ndarray,
+        quat_world: np.ndarray,
+        obstacles_local: Optional[np.ndarray],
+        boxes_local: Optional[np.ndarray] = None,
+        floor_z: Optional[float] = None,
+        range_min: float = DEFAULT_RANGE_MIN,
+        range_max: float = DEFAULT_RANGE_MAX,
+        noise_std: float = 0.0,
+        dropout_prob: float = 0.0,
+        rng: Optional[Any] = None,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        scan_period = 1.0 / self.scan_freq
+        if float(t_sec) - self._last_scan_t >= scan_period - 1e-6:
+            self._scan_once(
+                t_sec=t_sec,
+                pos_local=pos_local,
+                quat_world=quat_world,
+                obstacles_local=obstacles_local,
+                boxes_local=boxes_local,
+                floor_z=floor_z,
+                range_min=range_min,
+                range_max=range_max,
+                noise_std=noise_std,
+                dropout_prob=dropout_prob,
+                rng=rng,
+            )
+            self._last_scan_t = float(t_sec)
+
+        pts_body = self._window.get_body_cloud(float(t_sec), pos_local, quat_world)
+        grid = encode_point_cloud_spherical(
+            points_body=pts_body,
+            range_min=range_min,
+            range_max=range_max,
+        )
+        return grid, pts_body

@@ -11,11 +11,10 @@ Usage (with Gazebo running `sensors:=true obstacle:=true num_arenas:=1`):
 """
 
 import argparse
-from collections import deque
 import os
 import sys
 import time
-from typing import Deque, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 import numpy as np
 import rclpy
 from rclpy.qos import qos_profile_sensor_data
@@ -23,7 +22,12 @@ from sensor_msgs.msg import JointState, LaserScan
 from std_msgs.msg import Float64
 
 from sviluppo2.environment import load_map_file
-from sviluppo2.point_cloud import encode_point_cloud_spherical, quat_to_rot_matrix
+from sviluppo2.point_cloud import (
+    PING360_OFFSET,
+    PointCloudSlidingWindow,
+    encode_point_cloud_spherical,
+    quat_to_rot_matrix,
+)
 from sviluppo2.real_runner import RealEpisodeRunner, save_trajectory_csv
 try:
     from ros_gz_interfaces.srv import SetEntityPose
@@ -31,8 +35,6 @@ except ImportError:
     SetEntityPose = None
 
 
-# Clear front-mounted Ping360 nodding bracket relative to `${ns}/base_link` (ahead of nose x=+0.23m, above deck z=+0.13m)
-PING360_OFFSET: Tuple[float, float, float] = (0.26, 0.0, 0.16)
 _EXTRUDE_EL_RAD = np.radians(np.array([-28.5, 28.5], dtype=np.float64))
 
 
@@ -46,6 +48,7 @@ def laserscan_to_body_points(
     min_valid_range: float = 0.25,
     extrude_3d: bool = False,
     tilt_rad: float = 0.0,
+    roll_rad: float = 0.0,
 ) -> np.ndarray:
     """
     Converts a 2D Ping360 LaserScan into (K, 3) float32 points in robot `base_link` frame.
@@ -54,8 +57,8 @@ def laserscan_to_body_points(
         min_valid_range: Filters out ROV hull self-reflections near range_min (default 0.25 m).
         extrude_3d: Since Ping360 is planar (2D), setting True projects hits into the top/bottom
             elevation bands (+/-28.5 deg) so a 3-band policy receives balanced obstacle energy.
-        tilt_rad: Instantaneous pitch angle (rad around body +Y) of the nodding sonar joint.
-            Positive tilt pitches forward (+X) downward (-Z), populating Band 0 / seafloor.
+        tilt_rad: Instantaneous pitch angle (rad around Y) of the `sonar` gimbal joint.
+        roll_rad: Instantaneous roll angle (rad around X) of the `sonar_roll` gimbal joint.
     """
     r = np.asarray(ranges, dtype=np.float64)
     if r.size == 0:
@@ -75,11 +78,11 @@ def laserscan_to_body_points(
     y_s = r_v * np.sin(a_v)
 
     ox, oy, oz = float(sensor_offset[0]), float(sensor_offset[1]), float(sensor_offset[2])
-    c_t = float(np.cos(tilt_rad))
-    s_t = float(np.sin(tilt_rad))
+    c_t, s_t = float(np.cos(tilt_rad)), float(np.sin(tilt_rad))
+    c_r, s_r = float(np.cos(roll_rad)), float(np.sin(roll_rad))
     x = x_s * c_t + ox
-    y = y_s + oy
-    z = -x_s * s_t + oz
+    y = y_s * c_r + x_s * s_t * s_r + oy
+    z = y_s * s_r - x_s * s_t * c_r + oz
 
     in_hull = (np.abs(x) < 0.27) & (np.abs(y) < 0.22) & (np.abs(z) < 0.18)
     keep = ~in_hull
@@ -96,65 +99,6 @@ def laserscan_to_body_points(
     for el in _EXTRUDE_EL_RAD:
         layers.append(np.column_stack((x, y, r_xy * np.tan(el))))
     return np.vstack(layers).astype(np.float32)
-
-
-class PointCloudSlidingWindow:
-    """
-    Temporal sliding-window point cloud memory in world frame.
-    Accumulates 2D sonar scans swept across changing nodding-joint / ROV poses and
-    reprojects valid points back into the current `base_link` frame.
-    """
-
-    def __init__(self, window_sec: float = 3.5, max_world_z: Optional[float] = -0.15):
-        self.window_sec = max(0.0, float(window_sec))
-        self.max_world_z = float(max_world_z) if max_world_z is not None else None
-        self._buffer: Deque[Tuple[float, np.ndarray]] = deque()
-
-    def clear(self) -> None:
-        self._buffer.clear()
-
-    def _prune(self, t_now: float) -> None:
-        cutoff = float(t_now) - self.window_sec
-        while self._buffer and self._buffer[0][0] < cutoff:
-            self._buffer.popleft()
-
-    def add_scan(
-        self,
-        t_sec: float,
-        pts_body: np.ndarray,
-        pos_world: np.ndarray,
-        quat_world: np.ndarray,
-    ) -> None:
-        self._prune(t_sec)
-        pts = np.asarray(pts_body, dtype=np.float64)
-        if pts.size == 0:
-            return
-        pts = pts.reshape(-1, 3)
-        R = quat_to_rot_matrix(
-            float(quat_world[0]), float(quat_world[1]), float(quat_world[2]), float(quat_world[3])
-        )
-        pts_world = pts @ R.T + np.asarray(pos_world, dtype=np.float64).reshape(1, 3)
-        if self.max_world_z is not None:
-            pts_world = pts_world[pts_world[:, 2] < self.max_world_z]
-            if pts_world.size == 0:
-                return
-        self._buffer.append((float(t_sec), pts_world.astype(np.float32)))
-
-    def get_body_cloud(
-        self,
-        t_now: float,
-        pos_world: np.ndarray,
-        quat_world: np.ndarray,
-    ) -> np.ndarray:
-        self._prune(t_now)
-        if not self._buffer:
-            return np.empty((0, 3), dtype=np.float32)
-        all_world = np.vstack([entry[1] for entry in self._buffer]).astype(np.float64)
-        R = quat_to_rot_matrix(
-            float(quat_world[0]), float(quat_world[1]), float(quat_world[2]), float(quat_world[3])
-        )
-        rel_world = all_world - np.asarray(pos_world, dtype=np.float64).reshape(1, 3)
-        return (rel_world @ R).astype(np.float32)
 
 
 class BlueROV2SonarRunner(RealEpisodeRunner):
@@ -199,10 +143,14 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
         self._cloud_memory = PointCloudSlidingWindow(window_sec=self.memory_sec, max_world_z=-0.15)
         self._has_sonar = False
         self._sonar_tilt_rad = 0.0
+        self._sonar_roll_rad = 0.0
         self._has_sonar_joint = False
+        self._has_sonar_roll_joint = False
         self._last_cmd_tilt_rad = 0.0
+        self._last_cmd_roll_rad = 0.0
 
         self.sonar_tilt_pub = self.create_publisher(Float64, f'/{self.namespace}/cmd_sonar_tilt', 10)
+        self.sonar_roll_pub = self.create_publisher(Float64, f'/{self.namespace}/cmd_sonar_roll', 10)
         self.joint_state_sub = self.create_subscription(
             JointState,
             f'/{self.namespace}/joint_states',
@@ -239,18 +187,24 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
                 return float(clk_ns) * 1e-9
         return time.time()
 
-    def _publish_sonar_tilt(self, angle_rad: float) -> None:
-        self._last_cmd_tilt_rad = float(angle_rad)
-        msg = Float64()
-        msg.data = float(angle_rad)
-        self.sonar_tilt_pub.publish(msg)
+    def _publish_sonar_gimbal(self, tilt_rad: float, roll_rad: float) -> None:
+        self._last_cmd_tilt_rad = float(tilt_rad)
+        self._last_cmd_roll_rad = float(roll_rad)
+        msg_t = Float64()
+        msg_t.data = float(tilt_rad)
+        self.sonar_tilt_pub.publish(msg_t)
+        msg_r = Float64()
+        msg_r.data = float(roll_rad)
+        self.sonar_roll_pub.publish(msg_r)
 
     def _joint_state_callback(self, msg: JointState) -> None:
         for name, pos in zip(msg.name, msg.position):
             if name == 'sonar' or name.endswith('/sonar'):
                 self._sonar_tilt_rad = float(pos)
                 self._has_sonar_joint = True
-                return
+            elif name == 'sonar_roll' or name.endswith('/sonar_roll'):
+                self._sonar_roll_rad = float(pos)
+                self._has_sonar_roll_joint = True
 
     def prepare_gazebo_scene(
         self,
@@ -310,7 +264,7 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
         # Wait briefly for settled odom and a fresh sonar scan from the new pose
         self.reset_buffers()
         self._cloud_memory.clear()
-        self._publish_sonar_tilt(0.0)
+        self._publish_sonar_gimbal(0.0, 0.0)
         self.has_odom = False
         self._has_sonar = False
         deadline = time.time() + 2.0
@@ -326,6 +280,7 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
 
     def _sonar_callback(self, msg: LaserScan) -> None:
         tilt_rad = self._sonar_tilt_rad if self._has_sonar_joint else self._last_cmd_tilt_rad
+        roll_rad = self._sonar_roll_rad if self._has_sonar_roll_joint else self._last_cmd_roll_rad
         pts = laserscan_to_body_points(
             ranges=np.asarray(msg.ranges, dtype=np.float64),
             angle_min=msg.angle_min,
@@ -335,6 +290,7 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
             min_valid_range=self.min_valid_range,
             extrude_3d=self.extrude_3d,
             tilt_rad=tilt_rad,
+            roll_rad=roll_rad,
         )
         self._latest_points = pts
         if self.memory_sec > 0.0 and self.has_odom:
@@ -356,8 +312,10 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
             return self._cloud_memory.get_body_cloud(self._now_sec(), self.pos_world, self.quat_world)
         return self._latest_points
 
-    def _target_nod_angle(self, t_sec: float) -> float:
-        return float(np.radians(self.nod_deg) * np.sin(2.0 * np.pi * self.nod_freq * float(t_sec)))
+    def _target_gimbal_angles(self, t_sec: float) -> Tuple[float, float]:
+        amp = float(np.radians(self.nod_deg))
+        phase = 2.0 * np.pi * self.nod_freq * float(t_sec)
+        return float(amp * np.sin(phase)), float(amp * np.cos(phase))
 
     def pre_rollout_hook(
         self,
@@ -371,7 +329,7 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
         dt = 1.0 / float(control_freq)
         warmup_steps = max(1, int(round(self.warmup_sec * float(control_freq))))
         if verbose:
-            self.get_logger().info(f"[NOD WARMUP] Sweeping sonar in place for {self.warmup_sec:.1f}s...")
+            self.get_logger().info(f"[NOD WARMUP] Precessing 2-DOF sonar gimbal in place for {self.warmup_sec:.1f}s...")
         for step_idx in range(warmup_steps):
             if not rclpy.ok():
                 break
@@ -381,7 +339,8 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
             for _ in range(10):
                 rclpy.spin_once(self, timeout_sec=0.0)
             self.motion.stop()
-            self._publish_sonar_tilt(self._target_nod_angle(step_idx * dt))
+            tilt_cmd, roll_cmd = self._target_gimbal_angles(step_idx * dt)
+            self._publish_sonar_gimbal(tilt_cmd, roll_cmd)
             if has_sim_clock:
                 safety_deadline = time.time() + 2.0
                 while rclpy.ok() and clock.now().nanoseconds < step_sim_target and time.time() < safety_deadline:
@@ -400,11 +359,12 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
 
     def on_control_step(self, elapsed_s: float) -> None:
         if self.nod_sonar:
-            self._publish_sonar_tilt(self._target_nod_angle(self.warmup_sec + elapsed_s))
+            tilt_cmd, roll_cmd = self._target_gimbal_angles(self.warmup_sec + elapsed_s)
+            self._publish_sonar_gimbal(tilt_cmd, roll_cmd)
 
     def post_rollout_hook(self) -> None:
         if self.nod_sonar:
-            self._publish_sonar_tilt(0.0)
+            self._publish_sonar_gimbal(0.0, 0.0)
 
 
 def main():

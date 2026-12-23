@@ -47,7 +47,6 @@ def test_laserscan_conversion():
     ranges = np.full(360, np.inf, dtype=np.float64)
     ranges[0] = 2.0
     ranges[90] = 0.15  # below deadband 0.25m -> must be filtered
-    ranges[180] = 0.30  # rear ray hitting ROV hull at x=-0.04, y=0.0, z=0.16 -> must be filtered
 
     pts_2d = laserscan_to_body_points(
         ranges=ranges,
@@ -59,7 +58,21 @@ def test_laserscan_conversion():
         extrude_3d=False,
     )
     assert pts_2d.shape == (1, 3)
-    assert np.allclose(pts_2d[0], [2.26, 0.0, 0.16], atol=1e-5)
+    assert np.allclose(pts_2d[0], [2.0, 0.0, 0.35], atol=1e-5)
+
+    # Hull self-reflection filter check: tilted forward ray r=0.30 at +45 deg hits (0.212, 0.0, 0.138) inside hull box
+    ranges_hull = np.full(360, np.inf, dtype=np.float64)
+    ranges_hull[0] = 0.30
+    pts_hull = laserscan_to_body_points(
+        ranges=ranges_hull,
+        angle_min=0.0,
+        angle_increment=np.radians(1.0),
+        range_min=0.1,
+        range_max=20.0,
+        min_valid_range=0.25,
+        tilt_rad=np.radians(45.0),
+    )
+    assert pts_hull.shape == (0, 3)
 
     g2 = encode_point_cloud_spherical(pts_2d)
     assert g2[0:24].max() == 0.0 and g2[24] > 0.35 and g2[48:72].max() == 0.0
@@ -167,7 +180,7 @@ def test_nodding_sonar_tilt_and_sliding_window():
         range_max=20.0,
         tilt_rad=np.radians(35.0),
     )
-    assert pts_down.shape == (1, 3) and pts_down[0, 2] < -0.9
+    assert pts_down.shape == (1, 3) and pts_down[0, 2] < -0.75
     g_down = encode_point_cloud_spherical(pts_down)
     assert g_down[0:24].max() > 0.35 and g_down[24:72].max() == 0.0
 
@@ -211,6 +224,33 @@ def test_nodding_sonar_tilt_and_sliding_window():
     # First scan expires cleanly after window_sec=3.5
     after_exp = mem.get_body_cloud(t_now=4.6, pos_world=pos, quat_world=quat)
     assert after_exp.shape == (1, 3) and after_exp[0, 2] > 1.0
+
+    # 4. 2-DOF gimbal roll sweep fills left/right lateral Band 0 sectors (no lateral blind spots)
+    ranges_right = np.full(360, np.inf, dtype=np.float64)
+    ranges_right[270] = 2.0
+    pts_right = laserscan_to_body_points(
+        ranges=ranges_right,
+        angle_min=0.0,
+        angle_increment=np.radians(1.0),
+        range_min=0.1,
+        range_max=20.0,
+        roll_rad=np.radians(35.0),
+    )
+    assert pts_right.shape == (1, 3) and pts_right[0, 2] < -0.75
+    assert encode_point_cloud_spherical(pts_right)[0:24].max() > 0.30
+
+    ranges_left = np.full(360, np.inf, dtype=np.float64)
+    ranges_left[90] = 2.0
+    pts_left = laserscan_to_body_points(
+        ranges=ranges_left,
+        angle_min=0.0,
+        angle_increment=np.radians(1.0),
+        range_min=0.1,
+        range_max=20.0,
+        roll_rad=-np.radians(35.0),
+    )
+    assert pts_left.shape == (1, 3) and pts_left[0, 2] < -0.75
+    assert encode_point_cloud_spherical(pts_left)[0:24].max() > 0.30
 
 
 def main():

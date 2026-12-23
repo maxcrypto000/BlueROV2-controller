@@ -48,7 +48,7 @@ services:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - ${XAUTHORITY:-${HOME}/.Xauthority}:/root/.Xauthority:ro
     working_dir: /ros2_ws/src/sviluppo2
-    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=false sensors:=false obstacle:=true num_pillars:=30 
+    command: ros2 launch sviluppo2 open_ocean.launch.py gui:=true rtf:=1.0 num_arenas:=1 camera:=false sensors:=true obstacle:=true num_pillars:=30 
 
   # ============================================================================
   # 2. EVOLUTION (STAGE 1 — 50 EP): Train from scratch on unified 3D scenarios
@@ -99,6 +99,55 @@ services:
       - ./:/ros2_ws/src/sviluppo2
     working_dir: /ros2_ws/src/sviluppo2
     command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --alpha 0.010 --sigma 0.045 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --randomize-floor --checkpoint best_model_stage1_3d.npy --output best_model.npy --csv training_log.csv --checkpoint-out checkpoint_latest.npy
+
+  # ============================================================================
+  # 2B. EVOLUTION GIMBAL (FINE-TUNING — 30 EP): Fine-tune best_model.npy for the
+  #     5 Hz 2-DOF precessing Ping360 gimbal + 3.5s sliding-window 3D memory.
+  #     Final output: best_model_gimbal.npy
+  # ============================================================================
+  evolution_gimbal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_evo_gimbal
+    network_mode: host
+    ipc: host
+    init: true
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_LOCALHOST_ONLY=1
+      - IGN_IP=127.0.0.1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: ros2 run sviluppo2 evolution --epochs 30 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --alpha 0.010 --sigma 0.045 --energy-weight 0.1 --jerk-weight 1.5 --obstacles-3d --randomize-floor --gimbal-sonar --checkpoint best_model.npy --output best_model_gimbal.npy --csv training_log_gimbal.csv --checkpoint-out checkpoint_gimbal_latest.npy
+
+  # ============================================================================
+  # 2C. EVOLUTION GIMBAL V2 (FINE-TUNING — 35 EP): Fine-tune best_model.npy for
+  #     the centered mast gimbal (0,0,0.35), 2.5s memory, enclosed 3D corridors
+  #     (37.5%), and SPL/time/proximity efficiency shaping.
+  #     Final output: best_model_gimbal_v2.npy
+  # ============================================================================
+  evolution_gimbal_v2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_evo_gimbal_v2
+    network_mode: host
+    ipc: host
+    init: true
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_LOCALHOST_ONLY=1
+      - IGN_IP=127.0.0.1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: ros2 run sviluppo2 evolution --epochs 35 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --corridor-ratio 0.375 --alpha 0.012 --sigma 0.050 --energy-weight 0.1 --jerk-weight 1.5 --spl-weight 300.0 --time-bonus 200.0 --danger-zone 0.55 --prox-scale 0.5 --obstacles-3d --randomize-floor --gimbal-sonar --gimbal-memory-sec 2.5 --checkpoint best_model.npy --output best_model_gimbal_v2.npy --csv training_log_gimbal_v2.csv --checkpoint-out checkpoint_gimbal_v2_latest.npy
 
   # ============================================================================
   # 3. EVALUATE: Single-episode evaluation (saves eval_trajectory.csv / eval_scene_3d.json)

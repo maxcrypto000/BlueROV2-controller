@@ -185,6 +185,7 @@ def sample_scenario(
     hard: bool = False,
     enable_3d_obstacles: bool = False,
     floor_mode: str = 'fixed',
+    corridor: bool = False,
 ) -> Dict[str, Any]:
     """
     Samples an environment scenario with 1 Target, vertical pillars, and optional 3D OBBs.
@@ -200,6 +201,143 @@ def sample_scenario(
     """
     if rng is None:
         rng = np.random.RandomState(seed)
+
+    if corridor:
+        if floor_mode in ('fixed', 'shallow'):
+            scen_floor_z: Optional[float] = DEFAULT_FLOOR_Z
+            allowed_archetypes: Tuple[str, ...] = BOX_ARCHETYPE_NAMES
+        elif floor_mode == 'deep':
+            scen_floor_z = round(float(rng.uniform(-7.50, -4.50)), 2)
+            allowed_archetypes = ('bar', 'overhang')
+        elif floor_mode == 'none_3d':
+            scen_floor_z = None
+            allowed_archetypes = ('bar', 'overhang')
+        elif floor_mode == 'none_pillars':
+            scen_floor_z = None
+            allowed_archetypes = ()
+        else:
+            raise ValueError(f"Unknown floor_mode: {floor_mode}")
+
+        eff_min_dist = max(float(min_dist), 3.5)
+        eff_max_dist = max(float(max_dist), 5.5)
+        eff_z_max = min(float(z_max), -0.60)
+        r_target_xy = float(rng.uniform(eff_min_dist, eff_max_dist))
+        theta_target = float(rng.uniform(-np.pi, np.pi))
+        z_target = float(rng.uniform(z_min, eff_z_max))
+        tx = float(start_pos[0] + r_target_xy * np.cos(theta_target))
+        ty = float(start_pos[1] + r_target_xy * np.sin(theta_target))
+        target = np.array([round(tx, 3), round(ty, 3), round(z_target, 3)], dtype=np.float64)
+
+        u = np.array([np.cos(theta_target), np.sin(theta_target)], dtype=np.float64)
+        v = np.array([-np.sin(theta_target), np.cos(theta_target)], dtype=np.float64)
+
+        corridor_width = float(rng.uniform(4.5, 6.5))
+        wall_thickness = 0.45
+        wall_len = r_target_xy + 2.4
+        wall_mid = 0.5 * r_target_xy + 0.4
+        wall_yaw = float(theta_target + 0.5 * np.pi)
+        lat_offset = 0.5 * corridor_width + 0.5 * wall_thickness
+
+        boxes = [
+            np.array([
+                round(float(start_pos[0] + wall_mid * u[0] + lat_offset * v[0]), 3),
+                round(float(start_pos[1] + wall_mid * u[1] + lat_offset * v[1]), 3),
+                -1.70, wall_thickness, round(wall_len, 3), 3.80, round(wall_yaw, 4),
+            ], dtype=np.float64),
+            np.array([
+                round(float(start_pos[0] + wall_mid * u[0] - lat_offset * v[0]), 3),
+                round(float(start_pos[1] + wall_mid * u[1] - lat_offset * v[1]), 3),
+                -1.70, wall_thickness, round(wall_len, 3), 3.80, round(wall_yaw, 4),
+            ], dtype=np.float64),
+        ]
+        box_types = ['wall', 'wall']
+        internal_boxes: List[np.ndarray] = []
+        pillars: List[np.ndarray] = []
+
+        if hard and allowed_archetypes:
+            arch = allowed_archetypes[int(rng.randint(0, len(allowed_archetypes)))]
+            sx, _, sz, cz = BOX_ARCHETYPES[arch]
+            d_along = float(rng.uniform(0.38 * r_target_xy, 0.62 * r_target_xy))
+            gx = float(start_pos[0] + d_along * u[0])
+            gy = float(start_pos[1] + d_along * u[1])
+            gate_box = np.array(
+                [round(gx, 3), round(gy, 3), float(cz), float(sx), round(corridor_width + 0.10, 3), float(sz), round(theta_target, 4)],
+                dtype=np.float64,
+            )
+            boxes.append(gate_box)
+            box_types.append(arch)
+            internal_boxes.append(gate_box)
+
+            n_internal_pillars = int(rng.randint(0, 2))
+            lat_lim = max(0.2, 0.5 * corridor_width - 0.85)
+            for _ in range(n_internal_pillars):
+                for _ in range(120):
+                    pd = float(rng.uniform(1.2, max(1.3, r_target_xy - 1.0)))
+                    pl = float(rng.uniform(-lat_lim, lat_lim))
+                    px = float(start_pos[0] + pd * u[0] + pl * v[0])
+                    py = float(start_pos[1] + pd * u[1] + pl * v[1])
+                    cand = np.array([round(px, 3), round(py, 3), -1.5], dtype=np.float64)
+                    if _is_valid_pillar(
+                        cand, start_pos, target, pillars,
+                        min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                        boxes=internal_boxes, min_pillar_box_clearance=1.20,
+                    ):
+                        pillars.append(cand)
+                        break
+        else:
+            if allowed_archetypes and rng.uniform(0.0, 1.0) < 0.5:
+                arch = allowed_archetypes[int(rng.randint(0, len(allowed_archetypes)))]
+                sx, _, sz, cz = BOX_ARCHETYPES[arch]
+                part_w = min(2.4, 0.5 * corridor_width)
+                side = -1.0 if rng.uniform(0.0, 1.0) < 0.5 else 1.0
+                d_along = float(rng.uniform(0.35 * r_target_xy, 0.65 * r_target_xy))
+                d_lat = side * (0.5 * corridor_width - 0.5 * part_w - 0.15)
+                bx = float(start_pos[0] + d_along * u[0] + d_lat * v[0])
+                by = float(start_pos[1] + d_along * u[1] + d_lat * v[1])
+                part_box = np.array(
+                    [round(bx, 3), round(by, 3), float(cz), float(sx), round(part_w, 3), float(sz), round(theta_target, 4)],
+                    dtype=np.float64,
+                )
+                boxes.append(part_box)
+                box_types.append(arch)
+                internal_boxes.append(part_box)
+
+            n_internal_pillars = int(rng.randint(2, 4))
+            lat_lim = max(0.2, 0.5 * corridor_width - 0.75)
+            for _ in range(n_internal_pillars):
+                for _ in range(150):
+                    pd = float(rng.uniform(1.2, max(1.3, r_target_xy - 1.0)))
+                    pl = float(rng.uniform(-lat_lim, lat_lim))
+                    px = float(start_pos[0] + pd * u[0] + pl * v[0])
+                    py = float(start_pos[1] + pd * u[1] + pl * v[1])
+                    cand = np.array([round(px, 3), round(py, 3), -1.5], dtype=np.float64)
+                    if _is_valid_pillar(
+                        cand, start_pos, target, pillars,
+                        min_clearance_start, min_clearance_target, min_inter_obstacle_dist,
+                        boxes=internal_boxes, min_pillar_box_clearance=1.20,
+                    ):
+                        pillars.append(cand)
+                        break
+
+        obstacles_arr = np.array(pillars, dtype=np.float64) if pillars else np.empty((0, 3), dtype=np.float64)
+        boxes_arr = np.array(boxes, dtype=np.float64)
+        return {
+            'target': target,
+            'obstacles': obstacles_arr,
+            'obstacle': obstacles_arr[0] if len(obstacles_arr) > 0 else np.array([100.0, 100.0, -100.0]),
+            'boxes': boxes_arr,
+            'box_types': box_types,
+            'floor_z': scen_floor_z,
+            'floor_mode': floor_mode,
+            'r_target': float(r_target_xy),
+            'theta_target_deg': float(np.degrees(theta_target)),
+            'num_obstacles': len(pillars) + len(boxes),
+            'num_pillars': len(pillars),
+            'num_boxes': len(boxes),
+            'hard': bool(hard),
+            'is_3d': True,
+            'corridor': True,
+        }
 
     # Pure open-ocean pillar-only regime (used when randomize_floor=True)
     effective_3d = bool(enable_3d_obstacles) and (floor_mode != 'none_pillars')
@@ -474,6 +612,7 @@ def sample_epoch_scenarios(
     hard_ratio: float = 0.0,
     enable_3d_obstacles: bool = False,
     randomize_floor: bool = False,
+    corridor_ratio: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """
     Generates a deterministic set of M multi-obstacle environment scenarios
@@ -481,8 +620,10 @@ def sample_epoch_scenarios(
     Ensures all candidates in the same generation face the exact same environments.
     When enable_3d_obstacles=True and randomize_floor=True, applies stratified seafloor
     domain randomization (50% shallow -3.5m, 25% deep [-7.5,-4.5]m, 25% open ocean None).
+    When corridor_ratio > 0.0, stratifies enclosed 3D corridors across both Hard and Standard slots.
     """
     hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
+    corridor_ratio = float(np.clip(corridor_ratio, 0.0, 1.0))
     if num_samples <= 0:
         return [
             sample_scenario(
@@ -496,12 +637,17 @@ def sample_epoch_scenarios(
                 hard=(hard_ratio > 0.0),
                 enable_3d_obstacles=enable_3d_obstacles,
                 floor_mode=('shallow' if (enable_3d_obstacles and randomize_floor) else 'fixed'),
+                corridor=(corridor_ratio > 0.0),
             )
         ]
 
     epoch_seed = int(base_seed + epoch * 37)
     rng = np.random.RandomState(epoch_seed)
     num_hard = int(round(num_samples * hard_ratio))
+    num_std = num_samples - num_hard
+    num_corr = int(round(num_samples * corridor_ratio)) if corridor_ratio > 0.0 else 0
+    hard_corr = min(num_hard, int(round(num_hard * corridor_ratio))) if num_corr > 0 else 0
+    std_corr = min(num_std, max(0, num_corr - hard_corr)) if num_corr > 0 else 0
     return [
         sample_scenario(
             rng=rng,
@@ -514,6 +660,7 @@ def sample_epoch_scenarios(
             hard=(i < num_hard),
             enable_3d_obstacles=enable_3d_obstacles,
             floor_mode=(FLOOR_RANDOMIZATION_CYCLE[i % len(FLOOR_RANDOMIZATION_CYCLE)] if (enable_3d_obstacles and randomize_floor) else 'fixed'),
+            corridor=((i < hard_corr) or (num_hard <= i < num_hard + std_corr)),
         )
         for i in range(num_samples)
     ]
@@ -531,6 +678,7 @@ def sample_validation_scenarios(
     max_num_obstacles: int = 6,
     enable_3d_obstacles: bool = False,
     randomize_floor: bool = False,
+    corridor_ratio: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """
     Generates a fixed, deterministic validation set of scenarios on dedicated seeds
@@ -539,12 +687,18 @@ def sample_validation_scenarios(
     When enable_3d_obstacles=True and randomize_floor=True, evaluates across all seafloor
     regimes (50% shallow -3.5m, 25% deep, 25% open ocean) so checkpoint selection rewards
     universal altitude control.
+    When corridor_ratio > 0.0, stratifies enclosed 3D corridors across both Hard and Standard slots.
     """
     if num_episodes <= 0:
         return []
 
     hard_ratio = float(np.clip(hard_ratio, 0.0, 1.0))
+    corridor_ratio = float(np.clip(corridor_ratio, 0.0, 1.0))
     num_hard = int(round(num_episodes * hard_ratio))
+    num_std = num_episodes - num_hard
+    num_corr = int(round(num_episodes * corridor_ratio)) if corridor_ratio > 0.0 else 0
+    hard_corr = min(num_hard, int(round(num_hard * corridor_ratio))) if num_corr > 0 else 0
+    std_corr = min(num_std, max(0, num_corr - hard_corr)) if num_corr > 0 else 0
     scenarios: List[Dict[str, Any]] = []
     for i in range(num_episodes):
         seed = int(start_seed + i)
@@ -564,6 +718,7 @@ def sample_validation_scenarios(
             hard=(i < num_hard),
             enable_3d_obstacles=enable_3d_obstacles,
             floor_mode=f_mode,
+            corridor=((i < hard_corr) or (num_hard <= i < num_hard + std_corr)),
         )
         scen['seed'] = seed
         scenarios.append(scen)

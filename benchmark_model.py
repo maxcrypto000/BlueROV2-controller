@@ -492,6 +492,11 @@ def run_benchmark(
     verbose: bool = False,
     obstacles_3d: bool = False,
     floor_z_override: Optional[float] = None,
+    gimbal_sonar: bool = False,
+    gimbal_nod_deg: float = 35.0,
+    gimbal_nod_freq: float = 0.5,
+    gimbal_memory_sec: float = 3.5,
+    gimbal_warmup_sec: float = 2.0,
 ):
     """Runs N deterministic episodes using a single EpisodeRunner and outputs report, CSV, and PNG."""
     try:
@@ -509,10 +514,16 @@ def run_benchmark(
     arena_cfg = resolve_arena_config(arena_idx)
     input_size, hidden_size = 80, 32
     teleport_obs = (arena_cfg['namespace'] == 'bluerov2')
+    percep_label = (
+        f"2-DOF Gimbal (+/-{gimbal_nod_deg:.0f}deg@{gimbal_nod_freq:.2f}Hz, "
+        f"mem={gimbal_memory_sec:.1f}s, warm={gimbal_warmup_sec:.1f}s)"
+        if gimbal_sonar
+        else f"3D Synthetic ({input_size} in)"
+    )
     print(
         f"[ARENA] Modalita' rilevata: namespace='{arena_cfg['namespace']}', "
         f"prefix='{arena_cfg['pillar_prefix']}', origin={arena_cfg['origin']} | "
-        f"Percezione: 3D Synthetic ({input_size} in)"
+        f"Percezione: {percep_label}"
     )
 
     runner = EpisodeRunner(
@@ -522,6 +533,11 @@ def run_benchmark(
         arena_origin=arena_cfg['origin'],
         pillar_prefix=arena_cfg['pillar_prefix'],
         teleport_gazebo_obstacles=teleport_obs,
+        gimbal_sonar=gimbal_sonar,
+        gimbal_nod_deg=gimbal_nod_deg,
+        gimbal_nod_freq=gimbal_nod_freq,
+        gimbal_memory_sec=gimbal_memory_sec,
+        gimbal_warmup_sec=gimbal_warmup_sec,
     )
 
     if weights.shape[0] != runner.nn.total_params:
@@ -614,6 +630,11 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="Log dettagliato per singolo step")
     parser.add_argument("--obstacles-3d", action="store_true", help="Valuta su scenari 3D unificati (pilastri + box 3D + fondale -3.5m)")
     parser.add_argument("--floor-z", type=float, default=None, help="Forza quota fondale Z (es. -3.5 o -6.0) anche su scenari solo-pilastri")
+    parser.add_argument("--gimbal-sonar", action="store_true", help="Valuta con simulatore gimbal 2-DOF a 5 Hz + finestra mobile")
+    parser.add_argument("--gimbal-nod-deg", type=float, default=35.0, help="Ampiezza tilt/roll gimbal sintetico in gradi (default 35.0)")
+    parser.add_argument("--gimbal-nod-freq", type=float, default=0.5, help="Frequenza precessione gimbal in Hz (default 0.5)")
+    parser.add_argument("--gimbal-memory-sec", type=float, default=3.5, help="Finestra memoria point cloud in secondi (default 3.5)")
+    parser.add_argument("--gimbal-warmup-sec", type=float, default=2.0, help="Secondi di warmup iniziale sul posto (default 2.0)")
     args = parser.parse_args()
 
     effective_mode = "hard" if args.hard else args.mode
@@ -631,6 +652,11 @@ def main():
         verbose=args.verbose,
         obstacles_3d=args.obstacles_3d,
         floor_z_override=args.floor_z,
+        gimbal_sonar=bool(args.gimbal_sonar),
+        gimbal_nod_deg=float(args.gimbal_nod_deg),
+        gimbal_nod_freq=float(args.gimbal_nod_freq),
+        gimbal_memory_sec=float(args.gimbal_memory_sec),
+        gimbal_warmup_sec=float(args.gimbal_warmup_sec),
     )
 
 

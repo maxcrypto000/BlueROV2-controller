@@ -159,6 +159,10 @@ def evaluate_validation_set(
     duration: float,
     energy_weight: float = 0.005,
     jerk_weight: float = 0.0,
+    danger_zone_surf: float = 0.65,
+    prox_scale: float = 1.0,
+    spl_weight: float = 0.0,
+    time_bonus_weight: float = 100.0,
 ) -> Dict[str, Any]:
     """
     Evaluates a single unperturbed policy (`weights`) on the fixed validation set.
@@ -178,6 +182,10 @@ def evaluate_validation_set(
                 max_duration=duration,
                 energy_weight=energy_weight,
                 jerk_weight=jerk_weight,
+                danger_zone_surf=danger_zone_surf,
+                prox_scale=prox_scale,
+                spl_weight=spl_weight,
+                time_bonus_weight=time_bonus_weight,
             )
             results.extend(batch_res)
     else:
@@ -193,6 +201,10 @@ def evaluate_validation_set(
                 box_obstacles=scen.get('boxes', None),
                 box_types=scen.get('box_types', None),
                 floor_z=scen.get('floor_z', None),
+                danger_zone_surf=danger_zone_surf,
+                prox_scale=prox_scale,
+                spl_weight=spl_weight,
+                time_bonus_weight=time_bonus_weight,
             )
             results.append(res)
 
@@ -222,8 +234,10 @@ def evaluate_validation_set(
 
     shallow_pairs = [(s, r) for s, r in zip(val_scenarios, results) if s.get('floor_mode') == 'shallow']
     open_pairs = [(s, r) for s, r in zip(val_scenarios, results) if s.get('floor_mode') in ('deep', 'none_3d', 'none_pillars')]
+    corr_pairs = [(s, r) for s, r in zip(val_scenarios, results) if s.get('corridor', False)]
     shallow_ok = sum(1 for _, r in shallow_pairs if r.get('reached_target', False))
     open_ok = sum(1 for _, r in open_pairs if r.get('reached_target', False))
+    corr_ok = sum(1 for _, r in corr_pairs if r.get('reached_target', False))
 
     return {
         'val_success_rate': 100.0 * success_count / total,
@@ -239,6 +253,8 @@ def evaluate_validation_set(
         'val_shallow_total': len(shallow_pairs),
         'val_open_ok': open_ok,
         'val_open_total': len(open_pairs),
+        'val_corr_ok': corr_ok,
+        'val_corr_total': len(corr_pairs),
         'val_sec': time.time() - val_t0,
     }
 
@@ -279,10 +295,21 @@ def _print_training_banner(
     else:
         obstacle_mode_str = "3 to 6 Random 360° Pillars (Inter-Pillar >= 2.10m, Danger-Free Gap >= 0.20m)"
 
-    perception_str = (
-        f"3D Synthetic PointCloud -> Spherical Grid 3x24 ({runner.nn.input_size} in, "
-        f"noise={config['sensor_noise_std']:.3f}m, dropout={config['sensor_dropout_prob']:.2f})"
-    )
+    if config.get('corridor_ratio', 0.0) > 0.0:
+        obstacle_mode_str += f" + {int(round(config['corridor_ratio'] * 100))}% ENCLOSED CORRIDORS"
+
+    if getattr(runner, 'gimbal_sonar', False):
+        perception_str = (
+            f"2-DOF Precession Gimbal Sonar (+/-{runner.gimbal_nod_deg:.0f}deg @ {runner.gimbal_nod_freq:.2f}Hz, "
+            f"mem={runner.gimbal_memory_sec:.1f}s, warmup={runner.gimbal_warmup_sec:.1f}s) -> "
+            f"Spherical Grid 3x24 ({runner.nn.input_size} in, noise={config['sensor_noise_std']:.3f}m, "
+            f"dropout={config['sensor_dropout_prob']:.2f})"
+        )
+    else:
+        perception_str = (
+            f"3D Synthetic PointCloud -> Spherical Grid 3x24 ({runner.nn.input_size} in, "
+            f"noise={config['sensor_noise_std']:.3f}m, dropout={config['sensor_dropout_prob']:.2f})"
+        )
 
     print("\n" + "=" * 70)
     print("   3D PERCEPTION & OBSTACLE AVOIDANCE EVOLUTION STRATEGY (ES)")
@@ -299,6 +326,12 @@ def _print_training_banner(
     print(f"  * Target Range:       R in [3.0m, {config.get('max_dist', 5.0):.1f}m], Z in [-2.8m, -0.5m]")
     print(f"  * Obstacle Layout:    {obstacle_mode_str}")
     print(f"  * Control Penalties:  energy_weight={config['energy_weight']:.4f} | jerk_weight={config['jerk_weight']:.2f}")
+    print(
+        f"  * Fitness Shaping:    spl_weight={config.get('spl_weight', 0.0):.1f} | "
+        f"time_bonus={config.get('time_bonus_weight', 100.0):.1f} | "
+        f"danger_zone={config.get('danger_zone_surf', 0.65):.2f}m | "
+        f"prox_scale={config.get('prox_scale', 1.0):.2f}"
+    )
     print(f"  * Telemetry Log:      {config['csv_log_path']}")
     print(f"  * Best Model Path:    {config['best_model_path']}")
     print(f"  * Checkpoint Out:     {config['checkpoint_save_path']}")
@@ -329,6 +362,11 @@ def train_es(
     enable_3d_obstacles: bool = False,
     randomize_floor: bool = False,
     max_dist: float = 5.0,
+    corridor_ratio: float = 0.0,
+    danger_zone_surf: float = 0.65,
+    prox_scale: float = 1.0,
+    spl_weight: float = 0.0,
+    time_bonus_weight: float = 100.0,
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -362,6 +400,7 @@ def train_es(
             max_dist=max_dist,
             enable_3d_obstacles=enable_3d_obstacles,
             randomize_floor=randomize_floor,
+            corridor_ratio=corridor_ratio,
         )
         if val_episodes > 0
         else []
@@ -376,6 +415,7 @@ def train_es(
             'duration': duration,
             'mc_samples': mc_samples,
             'hard_ratio': hard_ratio,
+            'corridor_ratio': corridor_ratio,
             'max_dist': max_dist,
             'enable_3d_obstacles': enable_3d_obstacles,
             'randomize_floor': randomize_floor,
@@ -384,6 +424,10 @@ def train_es(
             'sensor_dropout_prob': sensor_dropout_prob,
             'energy_weight': energy_weight,
             'jerk_weight': jerk_weight,
+            'danger_zone_surf': danger_zone_surf,
+            'prox_scale': prox_scale,
+            'spl_weight': spl_weight,
+            'time_bonus_weight': time_bonus_weight,
             'csv_log_path': csv_log_path,
             'best_model_path': best_model_path,
             'checkpoint_save_path': checkpoint_save_path,
@@ -432,6 +476,7 @@ def train_es(
             hard_ratio=hard_ratio,
             enable_3d_obstacles=enable_3d_obstacles,
             randomize_floor=randomize_floor,
+            corridor_ratio=corridor_ratio,
         )
 
         # Sample population
@@ -445,6 +490,8 @@ def train_es(
             fitness_matrix = np.zeros((len(candidates), len(epoch_scenarios)), dtype=np.float64)
             for s_idx, scen in enumerate(epoch_scenarios):
                 scen_tag = f" [{'HARD' if scen.get('hard', False) else 'STD'}]" if hard_ratio > 0.0 else ""
+                if scen.get('corridor', False):
+                    scen_tag += " [CORR]"
 
                 for b_start in range(0, len(candidates), num_arenas):
                     batch_end = min(b_start + num_arenas, len(candidates))
@@ -457,6 +504,10 @@ def train_es(
                         rng=es.rng,
                         energy_weight=energy_weight,
                         jerk_weight=jerk_weight,
+                        danger_zone_surf=danger_zone_surf,
+                        prox_scale=prox_scale,
+                        spl_weight=spl_weight,
+                        time_bonus_weight=time_bonus_weight,
                     )
                     batch_fits = [r['total_fitness'] for r in batch_res]
                     for k, fit_val in enumerate(batch_fits):
@@ -491,6 +542,10 @@ def train_es(
                         box_obstacles=scen.get('boxes', None),
                         box_types=scen.get('box_types', None),
                         floor_z=scen.get('floor_z', None),
+                        danger_zone_surf=danger_zone_surf,
+                        prox_scale=prox_scale,
+                        spl_weight=spl_weight,
+                        time_bonus_weight=time_bonus_weight,
                     )
                     candidate_fits.append(res['total_fitness'])
 
@@ -526,6 +581,10 @@ def train_es(
                 duration,
                 energy_weight=energy_weight,
                 jerk_weight=jerk_weight,
+                danger_zone_surf=danger_zone_surf,
+                prox_scale=prox_scale,
+                spl_weight=spl_weight,
+                time_bonus_weight=time_bonus_weight,
             )
             val_sr = val_stats['val_success_rate']
             val_fit = val_stats['val_mean_fitness']
@@ -586,6 +645,8 @@ def train_es(
                     f" | Floor3.5 {val_stats['val_shallow_ok']}/{val_stats['val_shallow_total']}, "
                     f"Deep/Open {val_stats['val_open_ok']}/{val_stats['val_open_total']}"
                 )
+            if val_stats.get('val_corr_total', 0) > 0:
+                floor_breakdown += f", Corr {val_stats['val_corr_ok']}/{val_stats['val_corr_total']}"
             print(
                 f"  [VAL Ep {epoch:3d}] Succ: {val_stats['val_success_rate']:5.1f}% "
                 f"({val_stats['val_success_count']}/{val_stats['val_total']} | "
@@ -639,6 +700,16 @@ def main():
     parser.add_argument("--jerk-weight", type=float, default=1.5, help="Fitness penalty weight on sum(||u_t - u_{t-1}||^2) (default 1.5)")
     parser.add_argument("--obstacles-3d", action="store_true", help="Enable unified 3D obstacles (vertical pillars + horizontal bars/overhangs/sills + seafloor at Z=-3.5m)")
     parser.add_argument("--randomize-floor", action="store_true", help="Domain randomization of seafloor depth with --obstacles-3d (50%% Z=-3.5m, 25%% deep [-7.5,-4.5]m, 25%% open ocean None)")
+    parser.add_argument("--gimbal-sonar", action="store_true", help="Simulate 5 Hz 2-DOF precession planar sonar gimbal + sliding-window 3D memory (multi-arena)")
+    parser.add_argument("--gimbal-nod-deg", type=float, default=35.0, help="Synthetic gimbal tilt/roll amplitude in degrees (default 35.0)")
+    parser.add_argument("--gimbal-nod-freq", type=float, default=0.5, help="Synthetic gimbal precession frequency in Hz (default 0.5)")
+    parser.add_argument("--gimbal-memory-sec", type=float, default=3.5, help="Synthetic gimbal sliding-window memory in seconds (default 3.5)")
+    parser.add_argument("--gimbal-warmup-sec", type=float, default=2.0, help="Synthetic gimbal in-place warmup seconds at episode start (default 2.0)")
+    parser.add_argument("--corridor-ratio", type=float, default=0.0, help="Fraction of scenarios formatted as enclosed 3D corridors in [0.0, 1.0] (default 0.0)")
+    parser.add_argument("--spl-weight", type=float, default=0.0, help="Bonus weight on path efficiency (SPL) awarded on safe arrival (default 0.0)")
+    parser.add_argument("--time-bonus", type=float, default=100.0, help="Maximum time bonus awarded on safe arrival (default 100.0)")
+    parser.add_argument("--danger-zone", type=float, default=0.65, help="Repulsive danger-zone surface clearance in meters (default 0.65)")
+    parser.add_argument("--prox-scale", type=float, default=1.0, help="Multiplier for obstacle proximity penalty (default 1.0)")
     args = parser.parse_args()
 
     hard_ratio = float(np.clip(args.hard_ratio, 0.0, 1.0)) if args.hard_ratio is not None else (0.75 if args.hard else 0.0)
@@ -649,9 +720,24 @@ def main():
 
     rclpy.init()
     if args.num_arenas > 1:
-        runner = MultiArenaRunner(num_arenas=args.num_arenas, arena_spacing=args.arena_spacing)
+        runner = MultiArenaRunner(
+            num_arenas=args.num_arenas,
+            arena_spacing=args.arena_spacing,
+            gimbal_sonar=bool(args.gimbal_sonar),
+            gimbal_nod_deg=float(args.gimbal_nod_deg),
+            gimbal_nod_freq=float(args.gimbal_nod_freq),
+            gimbal_memory_sec=float(args.gimbal_memory_sec),
+            gimbal_warmup_sec=float(args.gimbal_warmup_sec),
+        )
     else:
-        runner = EpisodeRunner(teleport_gazebo_obstacles=False)
+        runner = EpisodeRunner(
+            teleport_gazebo_obstacles=False,
+            gimbal_sonar=bool(args.gimbal_sonar),
+            gimbal_nod_deg=float(args.gimbal_nod_deg),
+            gimbal_nod_freq=float(args.gimbal_nod_freq),
+            gimbal_memory_sec=float(args.gimbal_memory_sec),
+            gimbal_warmup_sec=float(args.gimbal_warmup_sec),
+        )
     try:
         train_es(
             runner=runner,
@@ -677,6 +763,11 @@ def main():
             enable_3d_obstacles=bool(args.obstacles_3d),
             randomize_floor=bool(args.randomize_floor),
             max_dist=max(3.1, float(args.max_dist)),
+            corridor_ratio=float(np.clip(args.corridor_ratio, 0.0, 1.0)),
+            danger_zone_surf=max(0.25, float(args.danger_zone)),
+            prox_scale=max(0.0, float(args.prox_scale)),
+            spl_weight=max(0.0, float(args.spl_weight)),
+            time_bonus_weight=max(0.0, float(args.time_bonus)),
         )
     finally:
         if hasattr(runner, 'stop_all'):

@@ -24,7 +24,7 @@ from sviluppo2.episode_runner import (
 )
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
-from sviluppo2.point_cloud import compute_synthetic_spherical_obs
+from sviluppo2.point_cloud import GimbalSonarSimulator, compute_synthetic_spherical_obs
 from sviluppo2.sensor_node import build_nav_observation
 
 
@@ -37,6 +37,11 @@ class ArenaSlot:
         config: Dict[str, Any],
         input_size: int = 80,
         hidden_size: int = 32,
+        gimbal_sonar: bool = False,
+        gimbal_nod_deg: float = 35.0,
+        gimbal_nod_freq: float = 0.5,
+        gimbal_memory_sec: float = 3.5,
+        gimbal_warmup_sec: float = 2.0,
     ):
         self.index = int(config['index'])
         self.namespace = str(config['namespace']).strip('/')
@@ -49,6 +54,16 @@ class ArenaSlot:
 
         self.nn = NeuralNetwork(input_size=input_size, hidden_size=hidden_size, output_size=4)
         self.motion = MotionController(node=parent_node, namespace=self.namespace)
+        self.gimbal_sim = (
+            GimbalSonarSimulator(
+                nod_deg=gimbal_nod_deg,
+                nod_freq=gimbal_nod_freq,
+                memory_sec=gimbal_memory_sec,
+                warmup_sec=gimbal_warmup_sec,
+            )
+            if gimbal_sonar
+            else None
+        )
 
         # Odometry state in local arena coordinates (world_pos - arena_origin)
         self.pos_local = np.array([0.0, 0.0, -1.0], dtype=np.float64)
@@ -86,19 +101,35 @@ class ArenaSlot:
         rng: Optional[Any] = None,
         boxes_local: Optional[np.ndarray] = None,
         floor_z: Optional[float] = None,
+        sim_time_sec: float = 0.0,
     ) -> np.ndarray:
         """Builds the 80-dim observation: 72 spherical grid features + 8 nav features."""
-        grid_72, _ = compute_synthetic_spherical_obs(
-            pos_local=self.pos_local,
-            quat_world=self.quat_world,
-            obstacles_local=obstacles_local,
-            range_max=self.default_range_max,
-            noise_std=noise_std,
-            dropout_prob=dropout_prob,
-            rng=rng,
-            boxes_local=boxes_local if (boxes_local is not None and len(boxes_local) > 0) else None,
-            floor_z=floor_z,
-        )
+        boxes_arg = boxes_local if (boxes_local is not None and len(boxes_local) > 0) else None
+        if self.gimbal_sim is not None:
+            grid_72, _ = self.gimbal_sim.step_and_encode(
+                t_sec=sim_time_sec,
+                pos_local=self.pos_local,
+                quat_world=self.quat_world,
+                obstacles_local=obstacles_local,
+                boxes_local=boxes_arg,
+                floor_z=floor_z,
+                range_max=self.default_range_max,
+                noise_std=noise_std,
+                dropout_prob=dropout_prob,
+                rng=rng,
+            )
+        else:
+            grid_72, _ = compute_synthetic_spherical_obs(
+                pos_local=self.pos_local,
+                quat_world=self.quat_world,
+                obstacles_local=obstacles_local,
+                range_max=self.default_range_max,
+                noise_std=noise_std,
+                dropout_prob=dropout_prob,
+                rng=rng,
+                boxes_local=boxes_arg,
+                floor_z=floor_z,
+            )
         nav_obs = build_nav_observation(
             pos_local=self.pos_local,
             quat_world=self.quat_world,
@@ -121,6 +152,11 @@ class MultiArenaRunner(Node):
         hidden_size: int = 32,
         node_name: str = 'multi_arena_runner',
         use_sim_time: bool = True,
+        gimbal_sonar: bool = False,
+        gimbal_nod_deg: float = 35.0,
+        gimbal_nod_freq: float = 0.5,
+        gimbal_memory_sec: float = 3.5,
+        gimbal_warmup_sec: float = 2.0,
     ):
         overrides = [
             rclpy.parameter.Parameter('use_sim_time', rclpy.parameter.Parameter.Type.BOOL, use_sim_time)
@@ -129,10 +165,26 @@ class MultiArenaRunner(Node):
 
         self.num_arenas = max(1, int(num_arenas))
         self.arena_spacing = float(arena_spacing)
+        self.gimbal_sonar = bool(gimbal_sonar)
+        self.gimbal_nod_deg = float(gimbal_nod_deg)
+        self.gimbal_nod_freq = float(gimbal_nod_freq)
+        self.gimbal_memory_sec = float(gimbal_memory_sec)
+        self.gimbal_warmup_sec = float(gimbal_warmup_sec)
 
         configs = get_arena_configs(self.num_arenas, self.arena_spacing)
         self.slots: List[ArenaSlot] = [
-            ArenaSlot(self, cfg, input_size=input_size, hidden_size=hidden_size) for cfg in configs
+            ArenaSlot(
+                self,
+                cfg,
+                input_size=input_size,
+                hidden_size=hidden_size,
+                gimbal_sonar=self.gimbal_sonar,
+                gimbal_nod_deg=self.gimbal_nod_deg,
+                gimbal_nod_freq=self.gimbal_nod_freq,
+                gimbal_memory_sec=self.gimbal_memory_sec,
+                gimbal_warmup_sec=self.gimbal_warmup_sec,
+            )
+            for cfg in configs
         ]
         # Primary MLP reference used by evolution.py to query param_count / initial weights
         self.nn = self.slots[0].nn
@@ -142,9 +194,15 @@ class MultiArenaRunner(Node):
             self.create_client(SetEntityPose, '/world/ocean/set_pose') if SetEntityPose is not None else None
         )
 
+        gimbal_tag = (
+            f', gimbal=+/-{self.gimbal_nod_deg:.0f}deg@{self.gimbal_nod_freq:.2f}Hz/'
+            f'mem{self.gimbal_memory_sec:.1f}s/warm{self.gimbal_warmup_sec:.1f}s'
+            if self.gimbal_sonar
+            else ''
+        )
         self.get_logger().info(
             f'=== [MultiArenaRunner] Ready with {self.num_arenas} parallel arenas '
-            f'(spacing={self.arena_spacing:.1f}m, {self.nn.input_size}->{self.nn.hidden_size}->4) ==='
+            f'(spacing={self.arena_spacing:.1f}m, {self.nn.input_size}->{self.nn.hidden_size}->4{gimbal_tag}) ==='
         )
 
     def stop_all(self):
@@ -278,9 +336,14 @@ class MultiArenaRunner(Node):
         jerk_weight: float = 0.0,
         boxes_list: Optional[List[Optional[np.ndarray]]] = None,
         floor_z_list: Optional[List[Optional[float]]] = None,
+        danger_zone_surf: float = 0.65,
+        prox_scale: float = 1.0,
+        spl_weight: float = 0.0,
+        time_bonus_weight: float = 100.0,
     ) -> List[Dict[str, Any]]:
         """Shared 10 Hz synchronized rollout loop used by both run_batch and run_scenarios_batch."""
-        danger_zone_surf = 0.65
+        danger_zone_surf = float(danger_zone_surf)
+        prox_scale = float(prox_scale)
         hard_collision_surf = 0.24
         surface_warning_z = -0.25
         surface_breach_z = -0.05
@@ -297,6 +360,18 @@ class MultiArenaRunner(Node):
         for slot, tgt, obs_arr, box_arr, fz in zip(active_slots, targets, obstacles_list, boxes_list, floor_z_list):
             if np.linalg.norm(slot.pos_local[:2]) > 0.8:
                 slot.pos_local = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            if slot.gimbal_sim is not None:
+                slot.gimbal_sim.reset(
+                    pos_local=slot.pos_local,
+                    quat_world=slot.quat_world,
+                    obstacles_local=obs_arr,
+                    boxes_local=box_arr,
+                    floor_z=fz,
+                    range_max=slot.default_range_max,
+                    noise_std=sensor_noise_std,
+                    dropout_prob=sensor_dropout_prob,
+                    rng=rng,
+                )
             init_dist = float(np.linalg.norm(tgt - slot.pos_local))
             prev_surf_dists = compute_obstacle_surface_dists(slot.pos_local, obs_arr, box_arr)
             states.append({
@@ -304,6 +379,8 @@ class MultiArenaRunner(Node):
                 'prev_dist': init_dist,
                 'min_dist': init_dist,
                 'final_dist': init_dist,
+                'prev_pos': slot.pos_local.copy(),
+                'path_length_m': 0.0,
                 'accumulated_progress': 0.0,
                 'accumulated_proximity_penalty': 0.0,
                 'prev_surf_dists': prev_surf_dists,
@@ -344,6 +421,8 @@ class MultiArenaRunner(Node):
                     continue
 
                 curr_dist = float(np.linalg.norm(tgt - slot.pos_local))
+                st['path_length_m'] += float(np.linalg.norm(slot.pos_local - st['prev_pos']))
+                st['prev_pos'] = slot.pos_local.copy()
                 st['accumulated_progress'] += 150.0 * (st['prev_dist'] - curr_dist)
                 st['prev_dist'] = curr_dist
                 st['final_dist'] = curr_dist
@@ -369,13 +448,13 @@ class MultiArenaRunner(Node):
                 if nearest_surf < danger_zone_surf and curr_dist > 0.60:
                     penetration = min(
                         1.0,
-                        max(0.0, (danger_zone_surf - nearest_surf) / (danger_zone_surf - hard_collision_surf)),
+                        max(0.0, (danger_zone_surf - nearest_surf) / max(danger_zone_surf - hard_collision_surf, 1e-6)),
                     )
-                    st['accumulated_proximity_penalty'] += 10.0 * (penetration ** 2)
+                    st['accumulated_proximity_penalty'] += prox_scale * 10.0 * (penetration ** 2)
                     if st['prev_surf_dists'].size == surf_dists.size and nearest_idx >= 0:
                         step_obs_closing = float(st['prev_surf_dists'][nearest_idx] - nearest_surf)
                         if step_obs_closing > 0.0:
-                            st['accumulated_proximity_penalty'] += 50.0 * step_obs_closing
+                            st['accumulated_proximity_penalty'] += prox_scale * 50.0 * step_obs_closing
                 st['prev_surf_dists'] = surf_dists.copy()
 
                 # 3. Soft surface/seafloor penalties & hard boundary breaches
@@ -422,6 +501,7 @@ class MultiArenaRunner(Node):
                     rng=rng,
                     boxes_local=box_arr,
                     floor_z=fz,
+                    sim_time_sec=step * dt,
                 )
                 actions = slot.nn.forward(obs)
                 surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
@@ -469,6 +549,9 @@ class MultiArenaRunner(Node):
                 total_jerk=st['total_jerk'],
                 energy_weight=energy_weight,
                 jerk_weight=jerk_weight,
+                path_length_m=st['path_length_m'],
+                spl_weight=spl_weight,
+                time_bonus_weight=time_bonus_weight,
             )
             for st in states
         ]
@@ -485,6 +568,10 @@ class MultiArenaRunner(Node):
         rng: Optional[Any] = None,
         energy_weight: float = 0.005,
         jerk_weight: float = 0.0,
+        danger_zone_surf: float = 0.65,
+        prox_scale: float = 1.0,
+        spl_weight: float = 0.0,
+        time_bonus_weight: float = 100.0,
     ) -> List[Dict[str, Any]]:
         """
         Evaluates up to num_arenas episodes in parallel:
@@ -559,4 +646,8 @@ class MultiArenaRunner(Node):
             jerk_weight=jerk_weight,
             boxes_list=boxes_list,
             floor_z_list=floor_z_list,
+            danger_zone_surf=danger_zone_surf,
+            prox_scale=prox_scale,
+            spl_weight=spl_weight,
+            time_bonus_weight=time_bonus_weight,
         )

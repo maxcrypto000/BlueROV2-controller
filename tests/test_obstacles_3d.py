@@ -142,12 +142,91 @@ def test_floor_domain_randomization():
     assert sum(1 for s in val if s['floor_z'] is None) == 5
 
 
+def test_corridor_scenarios_and_stratification():
+    start = np.array([0.0, 0.0, -1.0])
+    for f_mode in ('shallow', 'deep', 'none_3d', 'none_pillars'):
+        for hard in (False, True):
+            for seed in range(30000, 30015):
+                s = sample_scenario(
+                    seed=seed,
+                    hard=hard,
+                    enable_3d_obstacles=True,
+                    floor_mode=f_mode,
+                    corridor=True,
+                )
+                assert s['corridor'] is True
+                assert s['box_types'][:2] == ['wall', 'wall']
+                if hard and f_mode != 'none_pillars':
+                    assert len(s['boxes']) >= 3, f"Expected full-width gate in hard corridor ({f_mode})"
+                    if f_mode in ('deep', 'none_3d'):
+                        assert 'sill' not in s['box_types'], f"Unexpected sill in {f_mode}"
+                b_start = point_to_boxes_surface_dist(start, s['boxes']).min()
+                b_tgt = point_to_boxes_surface_dist(s['target'], s['boxes']).min()
+                assert b_start >= 0.90, f"Corridor box too close to start ({b_start:.2f}m) on {f_mode}/hard={hard}/seed={seed}"
+                assert b_tgt >= 0.90, f"Corridor box too close to target ({b_tgt:.2f}m) on {f_mode}/hard={hard}/seed={seed}"
+                if len(s['obstacles']) > 0:
+                    p_start = np.linalg.norm(s['obstacles'][:, :2] - start[:2], axis=1).min()
+                    p_tgt = np.linalg.norm(s['obstacles'][:, :2] - s['target'][:2], axis=1).min()
+                    assert p_start >= 1.09 and p_tgt >= 0.99
+
+    ep = sample_epoch_scenarios(
+        epoch=1, num_samples=8, hard_ratio=0.5, enable_3d_obstacles=True, randomize_floor=True, corridor_ratio=0.375
+    )
+    assert len(ep) == 8
+    n_corr = sum(1 for s in ep if s.get('corridor', False))
+    n_hard_corr = sum(1 for s in ep if s.get('corridor', False) and s.get('hard', False))
+    n_std_corr = sum(1 for s in ep if s.get('corridor', False) and not s.get('hard', False))
+    assert n_corr == 3 and n_hard_corr >= 1 and n_std_corr >= 1, f"Bad epoch corridor split: {n_corr} ({n_hard_corr}H/{n_std_corr}S)"
+
+    val = sample_validation_scenarios(
+        num_episodes=20, hard_ratio=0.8, enable_3d_obstacles=True, randomize_floor=True, corridor_ratio=0.375
+    )
+    assert len(val) == 20
+    v_corr = sum(1 for s in val if s.get('corridor', False))
+    v_hard_corr = sum(1 for s in val if s.get('corridor', False) and s.get('hard', False))
+    v_std_corr = sum(1 for s in val if s.get('corridor', False) and not s.get('hard', False))
+    assert v_corr == 8 and v_hard_corr >= 1 and v_std_corr >= 1, f"Bad val corridor split: {v_corr} ({v_hard_corr}H/{v_std_corr}S)"
+
+
+def test_spl_and_time_bonus_fitness():
+    try:
+        from sviluppo2.episode_runner import compute_fitness_metrics
+    except ImportError:
+        return  # host Python without rclpy
+
+    f_legacy = compute_fitness_metrics(
+        initial_dist=5.0, final_dist=0.3, reached_target=True, steps_taken=100, max_steps=200
+    )
+    assert abs(f_legacy['time_bonus'] - 50.0) < 1e-9
+    assert f_legacy['spl_bonus'] == 0.0
+
+    f_straight = compute_fitness_metrics(
+        initial_dist=5.0, final_dist=0.3, reached_target=True, steps_taken=100, max_steps=200,
+        path_length_m=5.0, spl_weight=300.0, time_bonus_weight=200.0,
+    )
+    f_detour = compute_fitness_metrics(
+        initial_dist=5.0, final_dist=0.3, reached_target=True, steps_taken=100, max_steps=200,
+        path_length_m=10.0, spl_weight=300.0, time_bonus_weight=200.0,
+    )
+    f_crash = compute_fitness_metrics(
+        initial_dist=5.0, final_dist=0.3, reached_target=True, steps_taken=100, max_steps=200,
+        collision=True, path_length_m=5.0, spl_weight=300.0, time_bonus_weight=200.0,
+    )
+    assert abs(f_straight['spl_bonus'] - 300.0) < 1e-9
+    assert abs(f_straight['time_bonus'] - 100.0) < 1e-9
+    assert abs(f_detour['spl_bonus'] - 150.0) < 1e-9
+    assert f_straight['total_fitness'] > f_detour['total_fitness']
+    assert f_crash['spl_bonus'] == 0.0 and f_crash['time_bonus'] == 0.0
+
+
 def main():
     test_point_to_boxes_surface_dist()
     test_elevation_band_discrimination()
     test_occlusion_between_pillar_and_box()
     test_unified_3d_scenario_generator()
     test_floor_domain_randomization()
+    test_corridor_scenarios_and_stratification()
+    test_spl_and_time_bonus_fitness()
     print('[PASS] All 3D OBB obstacle & unified scenario tests passed!')
 
 

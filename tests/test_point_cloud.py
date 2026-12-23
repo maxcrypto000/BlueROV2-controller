@@ -10,12 +10,16 @@ from sviluppo2.point_cloud import (
     DEFAULT_NONLINEAR_SCALE,
     DEFAULT_RANGE_MAX,
     ELEVATION_BANDS,
+    GimbalSonarSimulator,
     NUM_AZIMUTH_SECTORS,
+    PING360_OFFSET,
     SPHERICAL_GRID_SIZE,
+    build_planar_sonar_rays,
     compute_synthetic_spherical_obs,
     encode_point_cloud_spherical,
     hyperbolic_proximity,
     raycast_cylinders_point_cloud,
+    rotate_planar_rays_gimbal,
 )
 
 
@@ -183,6 +187,86 @@ def test_performance_benchmark():
     print(f"[PASS] Vectorized raycast + spherical encoding speed: {elapsed_ms:.3f} ms/call (< 1.0 ms limit)")
 
 
+def test_gimbal_rotation_matches_body_projection():
+    tilt_rad = float(np.radians(35.0))
+    roll_rad = float(np.radians(-25.0))
+    planar_rays = build_planar_sonar_rays(num_rays=16)
+    rotated = rotate_planar_rays_gimbal(planar_rays, tilt_rad=tilt_rad, roll_rad=roll_rad)
+
+    # Check exact R_x(roll) @ R_y(tilt) math per vector + unit norm preservation
+    norms = np.linalg.norm(rotated, axis=1)
+    assert np.allclose(norms, 1.0, atol=1e-12), "Rotated gimbal rays lost unit norm"
+    c_t, s_t = np.cos(tilt_rad), np.sin(tilt_rad)
+    c_r, s_r = np.cos(roll_rad), np.sin(roll_rad)
+    expected = np.column_stack((
+        planar_rays[:, 0] * c_t,
+        planar_rays[:, 1] * c_r + planar_rays[:, 0] * s_t * s_r,
+        planar_rays[:, 1] * s_r - planar_rays[:, 0] * s_t * c_r,
+    ))
+    assert np.allclose(rotated, expected, atol=1e-12)
+    print("[PASS] rotate_planar_rays_gimbal matches exact R_x(roll) @ R_y(tilt) kinematics")
+
+
+def test_gimbal_warmup_bands_and_filters():
+    # ROV near water surface (-0.4m), overhang in front above (-0.2m), pillar ahead, seafloor at -2.2m
+    pos = np.array([0.0, 0.0, -0.4], dtype=np.float64)
+    quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
+    obs = np.array([[2.2, 0.0, -1.5]], dtype=np.float64)
+    # Large overhang box at z=+0.15 above surface (would sit at >= -0.15 if water_plane hits leaked)
+    # plus a real submerged overhang bar inside Band 2 ([+12, +45] deg from z=-0.4 -> dz=+0.7m at x=1.5m => z=+0.3, wait must stay < -0.15!)
+    # Use ROV at z=-1.5 so Band 2 ([+12, +45]) hits overhang at z=-0.6m (< -0.15m) and Band 0 hits floor at z=-3.2m
+    pos = np.array([0.0, 0.0, -1.5], dtype=np.float64)
+    overhang = np.array([[1.8, 0.0, -0.60, 0.60, 3.0, 0.40, 0.0]], dtype=np.float64)
+    floor_z = -3.2
+
+    sim = GimbalSonarSimulator(nod_deg=35.0, nod_freq=0.5, scan_freq=5.0, memory_sec=3.5, warmup_sec=2.0)
+    sim.reset(pos, quat, obstacles_local=obs, boxes_local=overhang, floor_z=floor_z)
+
+    grid, pts = sim.step_and_encode(0.0, pos, quat, obstacles_local=obs, boxes_local=overhang, floor_z=floor_z)
+    b0 = int(np.count_nonzero(grid[0:24]))
+    b1 = int(np.count_nonzero(grid[24:48]))
+    b2 = int(np.count_nonzero(grid[48:72]))
+    assert b0 > 12, f"Expected broad floor/pillar Band-0 coverage after warmup, got {b0}/24"
+    assert b1 > 0, f"Expected Band-1 obstacle coverage after warmup, got {b1}/24"
+    assert b2 > 0, f"Expected Band-2 overhang coverage after warmup, got {b2}/24"
+
+    # Hull self-reflection filter check (no point inside |x|<0.27, |y|<0.22, |z|<0.18)
+    in_hull = (np.abs(pts[:, 0]) < 0.27) & (np.abs(pts[:, 1]) < 0.22) & (np.abs(pts[:, 2]) < 0.18)
+    assert not np.any(in_hull), "Hull points leaked past self-reflection filter"
+
+    # Water surface filter check (all world Z < -0.15)
+    pts_world_z = pts[:, 2] + pos[2]
+    assert np.all(pts_world_z < -0.15 + 1e-4), f"Water surface points leaked: max world z={pts_world_z.max():.3f}"
+    print(f"[PASS] Gimbal warmup populates 3 bands (B0={b0}/24, B1={b1}/24, B2={b2}/24) with hull & Z<-0.15 filters")
+
+
+def test_gimbal_5hz_throttling_at_10hz():
+    sim = GimbalSonarSimulator(nod_deg=35.0, nod_freq=0.5, scan_freq=5.0, memory_sec=3.5, warmup_sec=0.0)
+    pos0 = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    pos1 = np.array([0.5, 0.0, -1.0], dtype=np.float64)
+    quat = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
+    obs = np.array([[2.5, 0.0, -1.5]], dtype=np.float64)
+
+    sim.reset(pos0, quat, obstacles_local=obs)
+    assert len(sim._window._buffer) == 0
+
+    # t=0.0 triggers scan #1
+    _, pts_00 = sim.step_and_encode(0.0, pos0, quat, obstacles_local=obs)
+    assert len(sim._window._buffer) == 1
+    assert np.isclose(sim._last_scan_t, 0.0)
+
+    # t=0.1 does NOT trigger a new scan (5 Hz = 0.2s), yet reprojects points into new ROV pose pos1
+    _, pts_01 = sim.step_and_encode(0.1, pos1, quat, obstacles_local=obs)
+    assert len(sim._window._buffer) == 1, "Expected 5 Hz scan throttle to skip t=0.1s"
+    assert np.allclose(pts_01[:, 0], pts_00[:, 0] - 0.5, atol=1e-4), "Expected reprojection into shifted pose"
+
+    # t=0.2 triggers scan #2
+    sim.step_and_encode(0.2, pos1, quat, obstacles_local=obs)
+    assert len(sim._window._buffer) == 2, "Expected scan #2 at t=0.2s"
+    assert np.isclose(sim._last_scan_t, 0.2)
+    print("[PASS] Gimbal 5 Hz scan throttling at 10 Hz control steps + pose reprojection verified")
+
+
 if __name__ == '__main__':
     print("\n================ 3D POINT CLOUD PERCEPTION TEST ================")
     test_empty_obstacles()
@@ -192,4 +276,7 @@ if __name__ == '__main__':
     test_rotation_invariance_and_tilt()
     test_permutation_invariance_and_augmentation()
     test_performance_benchmark()
+    test_gimbal_rotation_matches_body_projection()
+    test_gimbal_warmup_bands_and_filters()
+    test_gimbal_5hz_throttling_at_10hz()
     print("================ ALL POINT CLOUD TESTS PASSED! ================\n")
