@@ -45,7 +45,7 @@ def laserscan_to_body_points(
     range_min: float,
     range_max: float,
     sensor_offset: Tuple[float, float, float] = PING360_OFFSET,
-    min_valid_range: float = 0.25,
+    min_valid_range: float = 0.15,
     extrude_3d: bool = False,
     tilt_rad: float = 0.0,
     roll_rad: float = 0.0,
@@ -108,7 +108,7 @@ class BlueROV2SonarRunner(RealEpisodeRunner):
         self,
         model_path: str,
         sonar_topic: str = '/bluerov2/sonar',
-        min_valid_range: float = 0.25,
+        min_valid_range: float = 0.15,
         extrude_3d: bool = False,
         use_sim_time: bool = True,
         namespace: str = 'bluerov2',
@@ -377,7 +377,7 @@ def main():
     parser.add_argument('--start', type=float, nargs=3, default=[0.0, 0.0, -1.0], metavar=('X', 'Y', 'Z'), help='Start pose in Gazebo when resetting ROV (default: 0 0 -1)')
     parser.add_argument('--no-reset', action='store_true', help='Do not teleport ROV back to --start before running in Gazebo')
     parser.add_argument('--duration', type=float, default=None, help='Max duration in seconds (defaults to map duration or 45.0)')
-    parser.add_argument('--min-range', type=float, default=0.25, help='Hull deadband filter (m)')
+    parser.add_argument('--min-range', type=float, default=0.15, help='Hull deadband filter (m)')
     parser.add_argument('--extrude-3d', action='store_true', help='Replicate 2D hits across all 3 elevation bands')
     parser.add_argument('--nod-sonar', action='store_true', help='Enable active nodding pitch sweep on the Ping360 joint + sliding-window memory')
     parser.add_argument('--nod-deg', type=float, default=35.0, help='Sonar nodding pitch amplitude in degrees, clamped to [0, 45] (default 35.0)')

@@ -150,6 +150,32 @@ services:
     command: ros2 run sviluppo2 evolution --epochs 35 --pop-size 64 --mc-samples 8 --duration 20.0 --num-arenas 4 --hard-ratio 0.5 --corridor-ratio 0.375 --alpha 0.012 --sigma 0.050 --energy-weight 0.1 --jerk-weight 1.5 --spl-weight 300.0 --time-bonus 200.0 --danger-zone 0.55 --prox-scale 0.5 --obstacles-3d --randomize-floor --gimbal-sonar --gimbal-memory-sec 2.5 --checkpoint best_model.npy --output best_model_gimbal_v2.npy --csv training_log_gimbal_v2.csv --checkpoint-out checkpoint_gimbal_v2_latest.npy
 
   # ============================================================================
+  # 2D. EVOLUTION GIMBAL V3 (TARGETED SILL FINE-TUNING — 25 EP):
+  #     Gentle fine-tune from best_model_gimbal_v2.npy oversampling 'sill'
+  #     scenarios (70%) + enclosed corridors (50%) + longer targets (7.5 m)
+  #     + mild forward-heading alignment penalty.
+  #     Final output: best_model_gimbal_v3.npy
+  # ============================================================================
+  evolution_gimbal_v3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bluerov2_sviluppo2:latest
+    container_name: bluerov2_evo_gimbal_v3
+    network_mode: host
+    ipc: host
+    init: true
+    environment:
+      - ROS_DOMAIN_ID=0
+      - ROS_LOCALHOST_ONLY=1
+      - IGN_IP=127.0.0.1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./:/ros2_ws/src/sviluppo2
+    working_dir: /ros2_ws/src/sviluppo2
+    command: ros2 run sviluppo2 evolution --epochs 25 --pop-size 64 --mc-samples 8 --duration 22.0 --max-dist 7.5 --num-arenas 4 --hard-ratio 0.625 --corridor-ratio 0.5 --sill-bias 0.70 --alpha 0.008 --sigma 0.030 --energy-weight 0.1 --jerk-weight 1.5 --spl-weight 300.0 --time-bonus 200.0 --danger-zone 0.55 --prox-scale 0.5 --heading-weight 0.5 --obstacles-3d --randomize-floor --gimbal-sonar --gimbal-memory-sec 2.5 --checkpoint best_model_gimbal_v2.npy --output best_model_gimbal_v3.npy --csv training_log_gimbal_v3.csv --checkpoint-out checkpoint_gimbal_v3_latest.npy
+
+  # ============================================================================
   # 3. EVALUATE: Single-episode evaluation (saves eval_trajectory.csv / eval_scene_3d.json)
   # ============================================================================
   evaluate:

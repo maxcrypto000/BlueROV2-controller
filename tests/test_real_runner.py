@@ -74,6 +74,18 @@ def test_laserscan_conversion():
     )
     assert pts_hull.shape == (0, 3)
 
+    # Default min_valid_range=0.15 keeps close wall returns at r=0.20 m on the elevated mast
+    ranges_close = np.full(360, np.inf, dtype=np.float64)
+    ranges_close[0] = 0.20
+    pts_close = laserscan_to_body_points(
+        ranges=ranges_close,
+        angle_min=0.0,
+        angle_increment=np.radians(1.0),
+        range_min=0.1,
+        range_max=20.0,
+    )
+    assert pts_close.shape == (1, 3) and np.allclose(pts_close[0], [0.20, 0.0, 0.35], atol=1e-5)
+
     g2 = encode_point_cloud_spherical(pts_2d)
     assert g2[0:24].max() == 0.0 and g2[24] > 0.35 and g2[48:72].max() == 0.0
 

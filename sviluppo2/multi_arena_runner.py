@@ -24,7 +24,7 @@ from sviluppo2.episode_runner import (
 )
 from sviluppo2.motion_controller import MotionController
 from sviluppo2.neural_network import NeuralNetwork
-from sviluppo2.point_cloud import GimbalSonarSimulator, compute_synthetic_spherical_obs
+from sviluppo2.point_cloud import GimbalSonarSimulator, compute_synthetic_spherical_obs, quat_to_rot_matrix
 from sviluppo2.sensor_node import build_nav_observation
 
 
@@ -340,10 +340,12 @@ class MultiArenaRunner(Node):
         prox_scale: float = 1.0,
         spl_weight: float = 0.0,
         time_bonus_weight: float = 100.0,
+        heading_weight: float = 0.0,
     ) -> List[Dict[str, Any]]:
         """Shared 10 Hz synchronized rollout loop used by both run_batch and run_scenarios_batch."""
         danger_zone_surf = float(danger_zone_surf)
         prox_scale = float(prox_scale)
+        heading_weight = float(heading_weight)
         hard_collision_surf = 0.24
         surface_warning_z = -0.25
         surface_breach_z = -0.05
@@ -383,6 +385,7 @@ class MultiArenaRunner(Node):
                 'path_length_m': 0.0,
                 'accumulated_progress': 0.0,
                 'accumulated_proximity_penalty': 0.0,
+                'accumulated_heading_penalty': 0.0,
                 'prev_surf_dists': prev_surf_dists,
                 'floor_z': float(fz) if fz is not None else None,
                 'total_energy': 0.0,
@@ -503,6 +506,20 @@ class MultiArenaRunner(Node):
                     floor_z=fz,
                     sim_time_sec=step * dt,
                 )
+                if heading_weight > 0.0:
+                    d_xy = tgt[:2] - slot.pos_local[:2]
+                    d_xy_norm = float(np.linalg.norm(d_xy))
+                    if d_xy_norm > 0.80:
+                        R_h = quat_to_rot_matrix(
+                            float(slot.quat_world[0]), float(slot.quat_world[1]),
+                            float(slot.quat_world[2]), float(slot.quat_world[3]),
+                        )
+                        fwd_xy = R_h[:2, 0]
+                        fwd_norm = float(np.linalg.norm(fwd_xy))
+                        if fwd_norm > 1e-6:
+                            cos_align = float(np.clip(np.dot(fwd_xy / fwd_norm, d_xy / d_xy_norm), -1.0, 1.0))
+                            st['accumulated_heading_penalty'] += heading_weight * (1.0 - cos_align)
+
                 actions = slot.nn.forward(obs)
                 surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
                 slot.motion.send_cmd(surge, sway, heave, yaw)
@@ -552,6 +569,7 @@ class MultiArenaRunner(Node):
                 path_length_m=st['path_length_m'],
                 spl_weight=spl_weight,
                 time_bonus_weight=time_bonus_weight,
+                heading_penalty=st['accumulated_heading_penalty'],
             )
             for st in states
         ]
@@ -572,6 +590,7 @@ class MultiArenaRunner(Node):
         prox_scale: float = 1.0,
         spl_weight: float = 0.0,
         time_bonus_weight: float = 100.0,
+        heading_weight: float = 0.0,
     ) -> List[Dict[str, Any]]:
         """
         Evaluates up to num_arenas episodes in parallel:
@@ -650,4 +669,5 @@ class MultiArenaRunner(Node):
             prox_scale=prox_scale,
             spl_weight=spl_weight,
             time_bonus_weight=time_bonus_weight,
+            heading_weight=heading_weight,
         )

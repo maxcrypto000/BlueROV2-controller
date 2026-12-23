@@ -28,6 +28,7 @@ from sviluppo2.point_cloud import (
     GimbalSonarSimulator,
     compute_synthetic_spherical_obs,
     point_to_boxes_surface_dist,
+    quat_to_rot_matrix,
 )
 from sviluppo2.sensor_node import SensorNode
 
@@ -283,12 +284,13 @@ def compute_fitness_metrics(
     path_length_m: Optional[float] = None,
     spl_weight: float = 0.0,
     time_bonus_weight: float = 100.0,
+    heading_penalty: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Computes scalar episode fitness and telemetry:
       F = progress_reward + target_bonus + time_bonus + spl_bonus
           - energy_weight * total_energy - jerk_weight * total_jerk
-          + collision_penalty - proximity_penalty
+          + collision_penalty - proximity_penalty - heading_penalty
     """
     progress_reward = (
         accumulated_progress if accumulated_progress is not None else 150.0 * (initial_dist - final_dist)
@@ -305,6 +307,7 @@ def compute_fitness_metrics(
     )
     collision_penalty = -500.0 if any_crash else 0.0
     prox_penalty = -abs(float(proximity_penalty))
+    head_penalty = -abs(float(heading_penalty))
     energy_penalty = -abs(float(energy_weight)) * float(total_energy)
     jerk_penalty = -abs(float(jerk_weight)) * float(total_jerk)
 
@@ -317,6 +320,7 @@ def compute_fitness_metrics(
         + jerk_penalty
         + collision_penalty
         + prox_penalty
+        + head_penalty
     )
 
     return {
@@ -328,6 +332,7 @@ def compute_fitness_metrics(
         'path_length_m': float(path_length_m) if path_length_m is not None else 0.0,
         'collision_penalty': float(collision_penalty),
         'proximity_penalty': float(prox_penalty),
+        'heading_penalty': float(head_penalty),
         'energy_penalty': float(energy_penalty),
         'jerk_penalty': float(jerk_penalty),
         'initial_dist': float(initial_dist),
@@ -584,6 +589,7 @@ class EpisodeRunner(SensorNode):
         prox_scale: float = 1.0,
         spl_weight: float = 0.0,
         time_bonus_weight: float = 100.0,
+        heading_weight: float = 0.0,
     ) -> Dict[str, Any]:
         """Runs a 10 Hz closed-loop episode towards target_pos avoiding pillars and optional 3D boxes."""
         if weights is not None:
@@ -670,6 +676,8 @@ class EpisodeRunner(SensorNode):
         path_length_m = 0.0
         accumulated_progress = 0.0
         accumulated_proximity_penalty = 0.0
+        accumulated_heading_penalty = 0.0
+        heading_weight = float(heading_weight)
 
         # Obstacle, surface & optional seafloor safety boundaries
         # Unified surface clearance: ROV hull half-size = 0.24 m, repulsive cushion = danger_zone_surf
@@ -814,6 +822,20 @@ class EpisodeRunner(SensorNode):
                 floor_z=self.floor_z,
                 sim_time_sec=step * dt,
             )
+            if heading_weight > 0.0:
+                d_xy = self.target_world[:2] - self.pos_world[:2]
+                d_xy_norm = float(np.linalg.norm(d_xy))
+                if d_xy_norm > 0.80:
+                    R_h = quat_to_rot_matrix(
+                        float(self.quat_world[0]), float(self.quat_world[1]),
+                        float(self.quat_world[2]), float(self.quat_world[3]),
+                    )
+                    fwd_xy = R_h[:2, 0]
+                    fwd_norm = float(np.linalg.norm(fwd_xy))
+                    if fwd_norm > 1e-6:
+                        cos_align = float(np.clip(np.dot(fwd_xy / fwd_norm, d_xy / d_xy_norm), -1.0, 1.0))
+                        accumulated_heading_penalty += heading_weight * (1.0 - cos_align)
+
             actions = self.nn.forward(obs)
             surge, sway, heave, yaw = float(actions[0]), float(actions[1]), float(actions[2]), float(actions[3])
             self.motion.send_cmd(surge, sway, heave, yaw)
@@ -886,6 +908,7 @@ class EpisodeRunner(SensorNode):
             path_length_m=path_length_m,
             spl_weight=spl_weight,
             time_bonus_weight=time_bonus_weight,
+            heading_penalty=accumulated_heading_penalty,
         )
         fitness_dict['trajectory'] = np.array(trajectory)
         fitness_dict['commands'] = np.array(commands)

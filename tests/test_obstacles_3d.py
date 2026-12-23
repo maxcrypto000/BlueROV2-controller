@@ -219,6 +219,36 @@ def test_spl_and_time_bonus_fitness():
     assert f_crash['spl_bonus'] == 0.0 and f_crash['time_bonus'] == 0.0
 
 
+def test_sill_bias_and_heading_penalty():
+    sill_count = 0
+    total_shallow = 100
+    for seed in range(40000, 40000 + total_shallow):
+        s = sample_scenario(
+            seed=seed, hard=True, enable_3d_obstacles=True, floor_mode='shallow', corridor=True, sill_bias=0.70
+        )
+        if 'sill' in s['box_types']:
+            sill_count += 1
+    assert 50 <= sill_count <= 90, f"Expected ~70%% sill bias, got {sill_count}/{total_shallow}"
+
+    for f_mode in ('deep', 'none_3d', 'none_pillars'):
+        s = sample_scenario(
+            seed=40001, hard=True, enable_3d_obstacles=True, floor_mode=f_mode, corridor=True, sill_bias=0.70
+        )
+        assert 'sill' not in s['box_types'], f"Unexpected sill with sill_bias on {f_mode}"
+
+    try:
+        from sviluppo2.episode_runner import compute_fitness_metrics
+    except ImportError:
+        return
+    f_base = compute_fitness_metrics(initial_dist=5.0, final_dist=0.3, reached_target=True, steps_taken=100, max_steps=200)
+    f_head = compute_fitness_metrics(
+        initial_dist=5.0, final_dist=0.3, reached_target=True, steps_taken=100, max_steps=200, heading_penalty=40.0
+    )
+    assert f_base['heading_penalty'] == 0.0
+    assert abs(f_head['heading_penalty'] + 40.0) < 1e-9
+    assert abs((f_base['total_fitness'] - f_head['total_fitness']) - 40.0) < 1e-9
+
+
 def main():
     test_point_to_boxes_surface_dist()
     test_elevation_band_discrimination()
@@ -227,6 +257,7 @@ def main():
     test_floor_domain_randomization()
     test_corridor_scenarios_and_stratification()
     test_spl_and_time_bonus_fitness()
+    test_sill_bias_and_heading_penalty()
     print('[PASS] All 3D OBB obstacle & unified scenario tests passed!')
 
 

@@ -163,6 +163,7 @@ def evaluate_validation_set(
     prox_scale: float = 1.0,
     spl_weight: float = 0.0,
     time_bonus_weight: float = 100.0,
+    heading_weight: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Evaluates a single unperturbed policy (`weights`) on the fixed validation set.
@@ -186,6 +187,7 @@ def evaluate_validation_set(
                 prox_scale=prox_scale,
                 spl_weight=spl_weight,
                 time_bonus_weight=time_bonus_weight,
+                heading_weight=heading_weight,
             )
             results.extend(batch_res)
     else:
@@ -205,6 +207,7 @@ def evaluate_validation_set(
                 prox_scale=prox_scale,
                 spl_weight=spl_weight,
                 time_bonus_weight=time_bonus_weight,
+                heading_weight=heading_weight,
             )
             results.append(res)
 
@@ -297,6 +300,8 @@ def _print_training_banner(
 
     if config.get('corridor_ratio', 0.0) > 0.0:
         obstacle_mode_str += f" + {int(round(config['corridor_ratio'] * 100))}% ENCLOSED CORRIDORS"
+    if config.get('sill_bias', 0.0) > 0.0:
+        obstacle_mode_str += f" | sill_bias={config['sill_bias']:.2f}"
 
     if getattr(runner, 'gimbal_sonar', False):
         perception_str = (
@@ -330,7 +335,8 @@ def _print_training_banner(
         f"  * Fitness Shaping:    spl_weight={config.get('spl_weight', 0.0):.1f} | "
         f"time_bonus={config.get('time_bonus_weight', 100.0):.1f} | "
         f"danger_zone={config.get('danger_zone_surf', 0.65):.2f}m | "
-        f"prox_scale={config.get('prox_scale', 1.0):.2f}"
+        f"prox_scale={config.get('prox_scale', 1.0):.2f} | "
+        f"heading_weight={config.get('heading_weight', 0.0):.2f}"
     )
     print(f"  * Telemetry Log:      {config['csv_log_path']}")
     print(f"  * Best Model Path:    {config['best_model_path']}")
@@ -367,6 +373,8 @@ def train_es(
     prox_scale: float = 1.0,
     spl_weight: float = 0.0,
     time_bonus_weight: float = 100.0,
+    sill_bias: float = 0.0,
+    heading_weight: float = 0.0,
 ):
     param_count = runner.nn.get_weights_flat().shape[0]
     initial_theta = runner.nn.get_weights_flat()
@@ -401,6 +409,7 @@ def train_es(
             enable_3d_obstacles=enable_3d_obstacles,
             randomize_floor=randomize_floor,
             corridor_ratio=corridor_ratio,
+            sill_bias=sill_bias,
         )
         if val_episodes > 0
         else []
@@ -416,6 +425,7 @@ def train_es(
             'mc_samples': mc_samples,
             'hard_ratio': hard_ratio,
             'corridor_ratio': corridor_ratio,
+            'sill_bias': sill_bias,
             'max_dist': max_dist,
             'enable_3d_obstacles': enable_3d_obstacles,
             'randomize_floor': randomize_floor,
@@ -428,6 +438,7 @@ def train_es(
             'prox_scale': prox_scale,
             'spl_weight': spl_weight,
             'time_bonus_weight': time_bonus_weight,
+            'heading_weight': heading_weight,
             'csv_log_path': csv_log_path,
             'best_model_path': best_model_path,
             'checkpoint_save_path': checkpoint_save_path,
@@ -477,6 +488,7 @@ def train_es(
             enable_3d_obstacles=enable_3d_obstacles,
             randomize_floor=randomize_floor,
             corridor_ratio=corridor_ratio,
+            sill_bias=sill_bias,
         )
 
         # Sample population
@@ -508,6 +520,7 @@ def train_es(
                         prox_scale=prox_scale,
                         spl_weight=spl_weight,
                         time_bonus_weight=time_bonus_weight,
+                        heading_weight=heading_weight,
                     )
                     batch_fits = [r['total_fitness'] for r in batch_res]
                     for k, fit_val in enumerate(batch_fits):
@@ -546,6 +559,7 @@ def train_es(
                         prox_scale=prox_scale,
                         spl_weight=spl_weight,
                         time_bonus_weight=time_bonus_weight,
+                        heading_weight=heading_weight,
                     )
                     candidate_fits.append(res['total_fitness'])
 
@@ -710,6 +724,8 @@ def main():
     parser.add_argument("--time-bonus", type=float, default=100.0, help="Maximum time bonus awarded on safe arrival (default 100.0)")
     parser.add_argument("--danger-zone", type=float, default=0.65, help="Repulsive danger-zone surface clearance in meters (default 0.65)")
     parser.add_argument("--prox-scale", type=float, default=1.0, help="Multiplier for obstacle proximity penalty (default 1.0)")
+    parser.add_argument("--sill-bias", type=float, default=0.0, help="Sampling probability for 'sill' archetype when seafloor allows (default 0.0 = uniform)")
+    parser.add_argument("--heading-weight", type=float, default=0.0, help="Per-step forward heading alignment penalty weight (default 0.0 = disabled)")
     args = parser.parse_args()
 
     hard_ratio = float(np.clip(args.hard_ratio, 0.0, 1.0)) if args.hard_ratio is not None else (0.75 if args.hard else 0.0)
@@ -768,6 +784,8 @@ def main():
             prox_scale=max(0.0, float(args.prox_scale)),
             spl_weight=max(0.0, float(args.spl_weight)),
             time_bonus_weight=max(0.0, float(args.time_bonus)),
+            sill_bias=float(np.clip(args.sill_bias, 0.0, 1.0)),
+            heading_weight=max(0.0, float(args.heading_weight)),
         )
     finally:
         if hasattr(runner, 'stop_all'):

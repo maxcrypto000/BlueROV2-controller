@@ -34,6 +34,20 @@ BOX_ARCHETYPES: Dict[str, Tuple[float, float, float, float]] = {
 BOX_ARCHETYPE_NAMES: Tuple[str, ...] = ('bar', 'overhang', 'sill')
 
 
+def _pick_box_archetype(
+    allowed_archetypes: Tuple[str, ...],
+    rng: np.random.RandomState,
+    sill_bias: float = 0.0,
+) -> str:
+    """Samples a 3D box archetype; oversamples 'sill' when sill_bias > 0 and allowed."""
+    if sill_bias <= 0.0 or 'sill' not in allowed_archetypes or len(allowed_archetypes) <= 1:
+        return allowed_archetypes[int(rng.randint(0, len(allowed_archetypes)))]
+    if rng.uniform(0.0, 1.0) < float(np.clip(sill_bias, 0.0, 1.0)):
+        return 'sill'
+    others = [a for a in allowed_archetypes if a != 'sill']
+    return others[int(rng.randint(0, len(others)))]
+
+
 def _point_xy_to_box_surface_dist(pt_xy: np.ndarray, box: np.ndarray) -> float:
     """Computes horizontal XY distance from a 2D point to an OBB's footprint."""
     dx = float(pt_xy[0]) - float(box[0])
@@ -186,6 +200,7 @@ def sample_scenario(
     enable_3d_obstacles: bool = False,
     floor_mode: str = 'fixed',
     corridor: bool = False,
+    sill_bias: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Samples an environment scenario with 1 Target, vertical pillars, and optional 3D OBBs.
@@ -255,9 +270,14 @@ def sample_scenario(
         pillars: List[np.ndarray] = []
 
         if hard and allowed_archetypes:
-            arch = allowed_archetypes[int(rng.randint(0, len(allowed_archetypes)))]
+            arch = _pick_box_archetype(allowed_archetypes, rng, sill_bias)
             sx, _, sz, cz = BOX_ARCHETYPES[arch]
-            d_along = float(rng.uniform(0.38 * r_target_xy, 0.62 * r_target_xy))
+            if sill_bias > 0.0 and arch == 'sill':
+                d_lo = max(1.25, 0.30 * r_target_xy)
+                d_hi = max(d_lo + 0.05, 0.60 * r_target_xy)
+                d_along = float(rng.uniform(d_lo, d_hi))
+            else:
+                d_along = float(rng.uniform(0.38 * r_target_xy, 0.62 * r_target_xy))
             gx = float(start_pos[0] + d_along * u[0])
             gy = float(start_pos[1] + d_along * u[1])
             gate_box = np.array(
@@ -286,7 +306,7 @@ def sample_scenario(
                         break
         else:
             if allowed_archetypes and rng.uniform(0.0, 1.0) < 0.5:
-                arch = allowed_archetypes[int(rng.randint(0, len(allowed_archetypes)))]
+                arch = _pick_box_archetype(allowed_archetypes, rng, sill_bias)
                 sx, _, sz, cz = BOX_ARCHETYPES[arch]
                 part_w = min(2.4, 0.5 * corridor_width)
                 side = -1.0 if rng.uniform(0.0, 1.0) < 0.5 else 1.0
@@ -375,7 +395,7 @@ def sample_scenario(
 
         if hard:
             # Hard 3D: 1 direct blocking 3D box (bar / overhang / sill) across start->target
-            arch = allowed_archetypes[int(rng.randint(0, len(allowed_archetypes)))]
+            arch = _pick_box_archetype(allowed_archetypes, rng, sill_bias)
             d_low = max(1.25, 0.36 * r_target_xy)
             d_high = min(r_target_xy - 1.20, 0.64 * r_target_xy)
             if d_low > d_high:
@@ -422,8 +442,8 @@ def sample_scenario(
             # Avoid duplicate overhang/sill names by capping each archetype cleanly to available GUI slots
             used_non_bar = set()
             for _ in range(num_boxes):
-                avail = [a for a in allowed_archetypes if (a == 'bar' or a not in used_non_bar)]
-                arch = avail[int(rng.randint(0, len(avail)))]
+                avail = tuple(a for a in allowed_archetypes if (a == 'bar' or a not in used_non_bar))
+                arch = _pick_box_archetype(avail, rng, sill_bias)
                 for _ in range(150):
                     r_b = float(rng.uniform(1.30, max(1.40, max_radial_span)))
                     th_b = float(rng.uniform(-np.pi, np.pi))
@@ -613,6 +633,7 @@ def sample_epoch_scenarios(
     enable_3d_obstacles: bool = False,
     randomize_floor: bool = False,
     corridor_ratio: float = 0.0,
+    sill_bias: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """
     Generates a deterministic set of M multi-obstacle environment scenarios
@@ -638,6 +659,7 @@ def sample_epoch_scenarios(
                 enable_3d_obstacles=enable_3d_obstacles,
                 floor_mode=('shallow' if (enable_3d_obstacles and randomize_floor) else 'fixed'),
                 corridor=(corridor_ratio > 0.0),
+                sill_bias=sill_bias,
             )
         ]
 
@@ -661,6 +683,7 @@ def sample_epoch_scenarios(
             enable_3d_obstacles=enable_3d_obstacles,
             floor_mode=(FLOOR_RANDOMIZATION_CYCLE[i % len(FLOOR_RANDOMIZATION_CYCLE)] if (enable_3d_obstacles and randomize_floor) else 'fixed'),
             corridor=((i < hard_corr) or (num_hard <= i < num_hard + std_corr)),
+            sill_bias=sill_bias,
         )
         for i in range(num_samples)
     ]
@@ -679,6 +702,7 @@ def sample_validation_scenarios(
     enable_3d_obstacles: bool = False,
     randomize_floor: bool = False,
     corridor_ratio: float = 0.0,
+    sill_bias: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """
     Generates a fixed, deterministic validation set of scenarios on dedicated seeds
@@ -719,6 +743,7 @@ def sample_validation_scenarios(
             enable_3d_obstacles=enable_3d_obstacles,
             floor_mode=f_mode,
             corridor=((i < hard_corr) or (num_hard <= i < num_hard + std_corr)),
+            sill_bias=sill_bias,
         )
         scen['seed'] = seed
         scenarios.append(scen)
